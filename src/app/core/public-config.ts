@@ -6,7 +6,7 @@ import { Config } from './models';
 // site's address (HTTP referrer) and to the Maps JavaScript API only. Empty keeps the map off.
 export const publicConfig: Config = {
   mode: 'live',
-  apiBaseUrl: 'https://forum-api-919146753011.asia-south1.run.app/v1',
+  apiBaseUrl: 'https://forum-api-22806889043.asia-south1.run.app/v1',
   supabaseUrl: 'https://rmddjhblhefxilnqzunr.supabase.co',
   publishableKey: 'sb_publishable_322U01ZUg6pEPwuIsguuTw_cg8BYxC_',
   mapsApiKey: '',
