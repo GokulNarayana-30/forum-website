@@ -14,7 +14,7 @@ describe('LegalDocument', () => {
   it('shows the whole Privacy Policy with its sections, provider table and contact', () => {
     const el = render(PRIVACY_POLICY);
     expect(el.querySelector('h1')?.textContent).toBe('Privacy Policy');
-    expect(el.textContent).toContain('Last updated: 28 November 2026');
+    expect(el.textContent).toContain('Last updated: 29 November 2026');
     expect(el.querySelectorAll('h2').length).toBe(PRIVACY_POLICY.sections.length);
     expect(el.querySelector('table')?.textContent).toContain('PayU Payments Private Limited');
     expect(el.textContent).toContain('support@forumlabs.in');

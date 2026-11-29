@@ -8,4 +8,4 @@ Disallow: /payment-status
 Disallow: /chat
 Disallow: /auth/callback
 
-Sitemap: https://forumhospital.com/sitemap.xml
+Sitemap: https://forumlabs.in/sitemap.xml

@@ -93,6 +93,12 @@ export const routes: Routes = [
   { path: 'terms', loadComponent: journey, data: { view: 'terms' }, title: 'Terms | Forum Labs' },
   { path: 'help', loadComponent: journey, data: { view: 'help' }, title: 'Help | Forum Labs' },
   {
+    path: 'delete-account',
+    loadComponent: journey,
+    data: { view: 'delete-account' },
+    title: 'Delete your account | Forum Labs',
+  },
+  {
     path: 'chat',
     loadComponent: () => import('./pages/support-chat').then((m) => m.SupportChat),
     title: 'Support chat | Forum Labs',

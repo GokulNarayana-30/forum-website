@@ -36,6 +36,20 @@ if (!existsSync(join(dir, 'index.csr.html'))) {
   process.exit(1);
 }
 copyFileSync(join(dir, 'index.csr.html'), join(dir, '404.html'));
+
+// Prerendered pages come out as <name>/index.html. GitHub Pages answers /<name> with a redirect to
+// /<name>/, so also write <name>.html, which it serves at /<name> directly with 200 (Play Console
+// checks the privacy policy and account-deletion links).
+const required = ['privacy', 'terms', 'help', 'delete-account'];
+for (const name of readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+  const page = join(dir, name.name, 'index.html');
+  if (existsSync(page)) copyFileSync(page, join(dir, `${name.name}.html`));
+}
+const missing = required.filter((name) => !existsSync(join(dir, `${name}.html`)));
+if (missing.length) {
+  console.error(`Prerendered page(s) missing: ${missing.join(', ')}.`);
+  process.exit(1);
+}
 // No Jekyll processing of the build output.
 writeFileSync(join(dir, '.nojekyll'), '');
 console.log(`Pages build ready in ${dir} (base ${base}, ${rewritten} file(s) updated).`);

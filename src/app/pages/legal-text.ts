@@ -15,7 +15,7 @@ export interface LegalDoc {
 
 export const PRIVACY_POLICY: LegalDoc = {
   "title": "Privacy Policy",
-  "meta": "Forum Labs · Last updated: 28 November 2026 · Version 1.1",
+  "meta": "Forum Labs · Last updated: 29 November 2026 · Version 1.2",
   "intro": [
     {
       "kind": "p",
@@ -330,8 +330,8 @@ export const PRIVACY_POLICY: LegalDoc = {
           "kind": "ul",
           "items": [
             "<strong>Access:</strong> ask for a summary of the personal data we hold about you and how we use it.",
-            "<strong>Correct and update:</strong> change your details in the app or website (Account, My details), or ask us to correct them.",
-            "<strong>Erase:</strong> delete your account from the app or website (Account, Privacy and consents, Delete account), or ask us to. Your account is closed straight away. You can ask support to restore it within 7 days. After that, your personal data is erased within 30 days, except records we must keep by law (section 8).",
+            "<strong>Correct and update:</strong> change your details in the app (Profile, My details) or on the website (Account, My details), or ask us to correct them.",
+            "<strong>Erase:</strong> delete your account in the app (Profile, Privacy and consents, Delete my account), or ask us to by email or phone (see section 11 and forumlabs.in/delete-account). Your account is closed straight away. You can ask support to restore it within 7 days. After that, your personal data is erased within 30 days, except records we must keep by law (section 8).",
             "<strong>Withdraw consent:</strong> switch off reminders, offers or location at any time in Notifications or in your device settings.",
             "<strong>Grievance redressal:</strong> complain to our Grievance Officer (section 11). If you are not satisfied, you can complain to the Data Protection Board of India.",
             "<strong>Nominate:</strong> name a person to exercise your rights if you die or become unable to."
@@ -391,7 +391,7 @@ export const PRIVACY_POLICY: LegalDoc = {
 
 export const TERMS_OF_USE: LegalDoc = {
   "title": "Terms of Use",
-  "meta": "Forum Labs · Last updated: 28 November 2026 · Version 1.1",
+  "meta": "Forum Labs · Last updated: 29 November 2026 · Version 1.2",
   "intro": [
     {
       "kind": "p",
@@ -557,7 +557,7 @@ export const TERMS_OF_USE: LegalDoc = {
         {
           "kind": "ul",
           "items": [
-            "<strong>How.</strong> You can delete your account at any time in Account, Privacy and consents, Delete account.",
+            "<strong>How.</strong> You can delete your account at any time in the app (Profile, Privacy and consents, Delete my account), or ask us to at support@forumlabs.in or through forumlabs.in/delete-account.",
             "<strong>What happens.</strong> Your account is closed immediately, and your personal data is erased as described in the Privacy Policy.",
             "<strong>Records we keep.</strong> Some records (such as medical, billing and payment records) are kept for the periods required by law."
           ]

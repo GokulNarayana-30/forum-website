@@ -976,22 +976,76 @@
           For an existing collection, sign in and check My bookings for the latest status. Released
           reports are listed in Reports.
         </p>
+        <p class="help-contacts">
+          Call <a href="tel:+916363688016">+91 63636 88016</a>, message us on
+          <a href="https://wa.me/916363688016" target="_blank" rel="noopener">WhatsApp</a>
+          or email <a href="mailto:support@forumlabs.in">support&#64;forumlabs.in</a>.
+        </p>
         @if (store.preview()) {
-          <p>
-            Confirmed hospital phone and WhatsApp details will be added before launch. This preview
-            does not send support requests.
-          </p>
+          <p>This preview does not send support requests.</p>
         } @else {
-          <p>
-            Confirmed hospital phone and WhatsApp details will be added before launch. Start a live
-            support conversation or check your previous requests anytime.
-          </p>
+          <p>Start a live support conversation or check your previous requests anytime.</p>
         }
         <div class="actions">
           <a class="button" routerLink="/chat">Chat with Forum Labs support</a
           ><a class="button outline" routerLink="/bookings">My bookings</a
           ><a class="button outline" routerLink="/reports">My reports</a>
         </div>
+        <p><a routerLink="/delete-account">How to delete your Forum Labs account</a></p>
+      </section>
+    }
+    @case ('delete-account') {
+      <section class="legal panel delete-account">
+        <p class="eyebrow">YOUR ACCOUNT</p>
+        <h1>Delete your Forum Labs account</h1>
+        <p>
+          Forum Labs is the home sample collection and lab booking service of Forum Hospital and
+          Healthcare LLP. You can ask us to delete your account and personal data at any time.
+        </p>
+
+        <h2>In the Forum Labs app</h2>
+        <ol>
+          <li>Open the app and sign in.</li>
+          <li>Go to <strong>Profile</strong>, then <strong>Privacy and consents</strong>.</li>
+          <li>
+            Tap <strong>Delete my account</strong>, read what happens, tick the box and confirm.
+          </li>
+        </ol>
+        <p>Your account closes straight away and you are signed out everywhere.</p>
+
+        <h2>Without the app</h2>
+        <p>
+          Email
+          <a href="mailto:support@forumlabs.in?subject=Delete%20my%20account"
+            >support&#64;forumlabs.in</a
+          >
+          with the subject “Delete my account” and the mobile number you signed in with, or call
+          <a href="tel:+916363688016">+91 63636 88016</a>. We confirm the request with that number
+          before we close the account.
+        </p>
+
+        <h2>What is deleted</h2>
+        <ul>
+          <li>Your profile details, mobile number and email</li>
+          <li>Your saved family members and addresses</li>
+          <li>Your notification and privacy choices</li>
+          <li>The text of your support messages</li>
+        </ul>
+
+        <h2>What we must keep</h2>
+        <p>
+          Indian law requires us to keep medical records (reports, results, sample and visit
+          records) and billing, payment and refund records for set periods. They are not shown to
+          anyone through the app or website after deletion, and are deleted or anonymised when that
+          period ends. For a support ticket we keep only its reference, status and dates.
+        </p>
+
+        <h2>How long it takes</h2>
+        <p>
+          You can ask support to restore the account within 7 days of closing it. After that, your
+          personal data is erased within 30 days, except the records above. See section 8 of our
+          <a routerLink="/privacy">Privacy Policy</a> for details.
+        </p>
       </section>
     }
     @default {

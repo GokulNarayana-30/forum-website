@@ -255,7 +255,7 @@ export class WebsiteStore {
         await this.api.finishSignIn();
         try {
           await this.api.request('/me/consents/terms', 'PUT', {
-            text_version: 'terms-2026-10-draft',
+            text_version: 'terms-2026-11-v1.2',
           });
           await this.loadAccount();
         } catch {
@@ -524,7 +524,7 @@ export class WebsiteStore {
   async verifySignInCode(phone: string, code: string): Promise<boolean> {
     return this.run(async () => {
       await this.api.verifyPhoneOtp(phone, code);
-      await this.api.request('/me/consents/terms', 'PUT', { text_version: 'terms-2026-10-draft' });
+      await this.api.request('/me/consents/terms', 'PUT', { text_version: 'terms-2026-11-v1.2' });
       await this.loadAccount();
     });
   }
