@@ -1,12 +1,14 @@
 import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FormsModule, NgForm } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { EMAIL_MAX, isValidEmail } from '../core/email';
 import { Address } from '../core/models';
 import { WebsiteStore } from '../core/store';
 import { AddressPicker, PickedLocation } from './address-picker';
+import { NotificationPreferences } from './notification-preferences';
 import { PhoneCode, displayMobile } from './phone-code';
 
-type Section = 'profile' | 'family' | 'addresses' | 'support';
+type Section = 'profile' | 'family' | 'addresses' | 'notifications' | 'support';
 /** Form field names as the visitor knows them, for the "Please add ..." message. */
 const FIELD_NAMES: Record<string, string> = {
   name: 'your full name',
@@ -16,7 +18,7 @@ const FIELD_NAMES: Record<string, string> = {
 };
 @Component({
   selector: 'forum-account',
-  imports: [FormsModule, RouterLink, AddressPicker, PhoneCode],
+  imports: [FormsModule, RouterLink, AddressPicker, PhoneCode, NotificationPreferences],
   templateUrl: './account.html',
   styleUrl: './account.scss',
 })
@@ -30,6 +32,9 @@ export class Account {
   protected readonly editingAddressId = signal<string | null>(null);
   protected readonly saved = signal('');
   protected readonly saveError = signal('');
+  /** The inline message under the Email field in Edit details. */
+  protected readonly emailError = signal('');
+  protected readonly emailMax = EMAIL_MAX;
   protected readonly family = computed(() =>
     this.store.people().filter((person) => person.relation !== 'self' && person.id !== 'me'),
   );
@@ -62,13 +67,19 @@ export class Account {
       icon: 'M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0M15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
     },
     {
+      id: 'notifications',
+      title: 'Notifications',
+      hint: 'Choose which messages you’d like to get from Forum Labs.',
+      icon: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0',
+    },
+    {
       id: 'support',
       title: 'Privacy & help',
       hint: 'Information and support',
       icon: 'M12 22S3 18 3 10V4l9-3 9 3v6c0 8-9 12-9 12M8 11l3 3 5-6',
     },
   ];
-  protected profileForm = { name: '', dob: '', gender: '', phone: '' };
+  protected profileForm = { name: '', dob: '', gender: '', phone: '', email: '' };
   protected familyForm = this.emptyFamily();
   protected addressForm = this.emptyAddress();
   constructor() {
@@ -79,7 +90,8 @@ export class Account {
           this.editing.set(false);
           this.saved.set('');
           this.saveError.set('');
-          this.profileForm = { name: '', dob: '', gender: '', phone: '' };
+          this.emailError.set('');
+          this.profileForm = { name: '', dob: '', gender: '', phone: '', email: '' };
           this.familyForm = this.emptyFamily();
           this.addressForm = this.emptyAddress();
           this.editingAddressId.set(null);
@@ -100,6 +112,7 @@ export class Account {
     this.editing.set(false);
     this.saved.set('');
     this.saveError.set('');
+    this.emailError.set('');
   }
   protected edit(): void {
     const profile = this.store.profile();
@@ -108,13 +121,24 @@ export class Account {
       dob: profile?.date_of_birth ?? '',
       gender: profile?.gender ?? '',
       phone: profile?.phone ?? '',
+      email: profile?.email ?? '',
     };
     this.familyForm = this.emptyFamily();
     this.addressForm = this.emptyAddress();
     this.editingAddressId.set(null);
     this.saved.set('');
     this.saveError.set('');
+    this.emailError.set('');
     this.editing.set(true);
+  }
+  /** Add email in Notifications: opens Personal details in Edit details, with the Email field. */
+  protected openEmail(): void {
+    this.select('profile');
+    this.edit();
+  }
+  /** The Email field changed: its old message no longer applies. */
+  protected emailChanged(): void {
+    this.emailError.set('');
   }
   /** Opens a saved address for changing. Its pin is not stored here, so the form starts without one. */
   protected editAddress(address: Address): void {
@@ -177,8 +201,20 @@ export class Account {
     const section = this.section();
     if (section === 'profile') {
       const p = this.profileForm;
+      const email = p.email.trim();
+      this.emailError.set('');
+      if (email && !isValidEmail(email)) {
+        this.emailError.set('Enter a valid email address.');
+        return;
+      }
       // The mobile is changed only by code (Verify), never saved from this form.
-      await this.store.saveProfile(p.name, p.dob, p.gender, '');
+      await this.store.saveProfile(p.name, p.dob, p.gender, '', email || null);
+      const fields = this.store.errorFields();
+      if (this.store.error() && fields.includes('email')) {
+        this.emailError.set('Enter a valid email address.');
+        // Only the email was refused: the inline message says it all.
+        if (fields.every((field) => field === 'email')) return;
+      }
     } else if (section === 'family') await this.store.addFamily(this.familyForm);
     else if (section === 'addresses') {
       // The pin's coordinates travel only as a pair, and only while the address still matches it.

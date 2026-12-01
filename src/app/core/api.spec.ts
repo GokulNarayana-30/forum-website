@@ -61,6 +61,28 @@ describe('Website network boundaries', () => {
       api.request('/catalog/items', 'GET', undefined, undefined, false),
     ).rejects.toMatchObject({ code: 'network' });
   });
+  it('keeps the raw 422 field paths beside the unchanged message (quick 261201-nha)', async () => {
+    live();
+    fakeFetch.mockResolvedValue({
+      ok: false,
+      status: 422,
+      json: async () => ({ details: { fields: [{ path: 'email' }, { path: 'email' }] } }),
+    });
+    await expect(
+      api.request('/me', 'PATCH', { email: 'bad' }, undefined, false),
+    ).rejects.toMatchObject({
+      code: 'validation_error',
+      fields: ['email'],
+      message: 'Please check email and try again.',
+    });
+  });
+  it('a 422 without a field list has no field paths', async () => {
+    live();
+    fakeFetch.mockResolvedValue({ ok: false, status: 422, json: async () => ({}) });
+    await expect(
+      api.request('/me', 'PATCH', { email: 'bad' }, undefined, false),
+    ).rejects.toMatchObject({ code: 'http_422', fields: [] });
+  });
   it('rejects an expired OAuth callback and erases its verifier and URL code', async () => {
     live();
     history.replaceState(null, '', '/auth/callback?code=expired-code');

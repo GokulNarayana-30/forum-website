@@ -38,6 +38,7 @@ import { Account } from './account';
 import { PhoneCode } from './phone-code';
 import { FastingDialog } from './fasting-dialog';
 import { OnlineOffDialog } from './online-off-dialog';
+import { CheckoutEmailStep } from './checkout-email-step';
 import { LegalDocument } from './legal-document';
 import { PRIVACY_POLICY, TERMS_OF_USE } from './legal-text';
 @Component({
@@ -51,6 +52,7 @@ import { PRIVACY_POLICY, TERMS_OF_USE } from './legal-text';
     PhoneCode,
     FastingDialog,
     OnlineOffDialog,
+    CheckoutEmailStep,
     LegalDocument,
   ],
   templateUrl: './journey.html',
@@ -315,6 +317,10 @@ export class Journey {
   }
   protected back(): void {
     this.store.back();
+    this.focusStep();
+  }
+  /** The email question was saved or skipped: focus moves to the Coupon & review heading. */
+  protected emailStepAnswered(): void {
     this.focusStep();
   }
   protected closeFilters(trigger: HTMLButtonElement): void {

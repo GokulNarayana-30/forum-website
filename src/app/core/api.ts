@@ -6,6 +6,8 @@ export class WebsiteError extends Error {
   constructor(
     public code: string,
     message = 'We could not complete that request. Please try again.',
+    /** The request fields a 422 named (for example 'email'), so a form can mark them. */
+    public fields: string[] = [],
   ) {
     super(message);
   }
@@ -153,13 +155,19 @@ export class WebsiteApi {
         const error = (await r.json().catch(() => null)) as {
           details?: { fields?: { path?: unknown }[] };
         } | null;
-        const fields = (error?.details?.fields ?? [])
-          .map((f) => (typeof f?.path === 'string' ? f.path.replaceAll('_', ' ') : ''))
-          .filter(Boolean);
+        const paths = [
+          ...new Set(
+            (error?.details?.fields ?? [])
+              .map((f) => (typeof f?.path === 'string' ? f.path : ''))
+              .filter(Boolean),
+          ),
+        ];
+        const fields = paths.map((path) => path.replaceAll('_', ' '));
         if (fields.length > 0) {
           throw new WebsiteError(
             'validation_error',
             `Please check ${[...new Set(fields)].join(', ')} and try again.`,
+            paths,
           );
         }
       }

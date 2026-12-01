@@ -13,6 +13,7 @@ function fakeStore() {
     preview: signal(false),
     canEdit: signal(true),
     error: signal(''),
+    errorFields: signal<string[]>([]),
     profile: signal({
       name: 'Sample customer',
       date_of_birth: '1990-01-01',
@@ -31,6 +32,10 @@ function fakeStore() {
     updateAddress: vi.fn().mockResolvedValue(undefined),
     deleteFamily: vi.fn().mockResolvedValue(true),
     deleteAddress: vi.fn().mockResolvedValue(true),
+    notificationPreferences: vi
+      .fn()
+      .mockResolvedValue({ booking_updates: true, email_updates: true, reminders: true }),
+    setNotificationPreference: vi.fn(),
     signOut: vi.fn(),
   };
 }
@@ -85,6 +90,7 @@ describe('Customer account sections', () => {
       '1990-01-01',
       'male',
       '', // the mobile changes only by code, never from the details form
+      'sample@example.invalid',
     );
     expect(root.querySelector('form')).toBeNull();
     expect(root.querySelector('[role="status"]')?.textContent).toContain('have been saved');
@@ -336,5 +342,109 @@ describe('Customer account sections', () => {
     button(root, 'Confirm remove').click();
     await fixture.whenStable();
     expect(store.deleteAddress).toHaveBeenCalledWith('addr-1');
+  });
+
+  describe('Email in Edit details (quick 261201-nha)', () => {
+    async function openEdit() {
+      const fixture = await render();
+      const root: HTMLElement = fixture.nativeElement;
+      button(root, 'Edit details').click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      return { fixture, root, email: root.querySelector('[name="email"]') as HTMLInputElement };
+    }
+    async function typeAndSave(
+      fixture: { detectChanges(): void; whenStable(): Promise<unknown> },
+      root: HTMLElement,
+      email: HTMLInputElement,
+      value: string,
+    ) {
+      email.value = value;
+      email.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      button(root, 'Save details').click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    it('shows an optional Email input prefilled with the profile email', async () => {
+      const { root, email } = await openEdit();
+      expect(email).not.toBeNull();
+      expect(email.type).toBe('email');
+      expect(email.getAttribute('autocomplete')).toBe('email');
+      expect(email.getAttribute('maxlength')).toBe('254');
+      expect(email.required).toBe(false);
+      expect(email.value).toBe('sample@example.invalid');
+      expect(root.textContent).toContain('You can leave this empty.');
+    });
+    it('saves a changed email trimmed, and an emptied one as null', async () => {
+      let { fixture, root, email } = await openEdit();
+      await typeAndSave(fixture, root, email, '  new@example.test  ');
+      expect(store.saveProfile).toHaveBeenLastCalledWith(
+        'Sample customer',
+        '1990-01-01',
+        'male',
+        '',
+        'new@example.test',
+      );
+      fixture.destroy();
+      ({ fixture, root, email } = await openEdit());
+      await typeAndSave(fixture, root, email, '   ');
+      expect(store.saveProfile).toHaveBeenLastCalledWith(
+        'Sample customer',
+        '1990-01-01',
+        'male',
+        '',
+        null,
+      );
+    });
+    it('shows an invalid email inline and sends nothing', async () => {
+      const { fixture, root, email } = await openEdit();
+      await typeAndSave(fixture, root, email, 'not-an-email');
+      expect(store.saveProfile).not.toHaveBeenCalled();
+      const error = root.querySelector('#profile-email-error') as HTMLElement;
+      expect(error?.textContent).toContain('Enter a valid email address.');
+      expect(error.getAttribute('role')).toBe('alert');
+      expect(email.getAttribute('aria-invalid')).toBe('true');
+      expect(email.getAttribute('aria-describedby')).toContain('profile-email-error');
+      expect(root.querySelector('form')).not.toBeNull();
+    });
+    it('shows a server refusal of the email inline and keeps the form open', async () => {
+      store.saveProfile.mockImplementation(async () => {
+        store.error.set('Please check email and try again.');
+        store.errorFields.set(['email']);
+      });
+      const { fixture, root, email } = await openEdit();
+      await typeAndSave(fixture, root, email, 'taken@example.test');
+      expect(store.saveProfile).toHaveBeenCalled();
+      expect(root.querySelector('#profile-email-error')?.textContent).toContain(
+        'Enter a valid email address.',
+      );
+      expect(email.getAttribute('aria-invalid')).toBe('true');
+      expect(root.querySelector('form')).not.toBeNull();
+      expect(root.querySelector('[role="status"]')).toBeNull();
+    });
+  });
+  it('has a Notifications section whose Add email opens Edit details (quick 261201-nha)', async () => {
+    store.profile.set({ ...store.profile(), email: '' });
+    const fixture = await render();
+    const root: HTMLElement = fixture.nativeElement;
+    button(root, 'Notifications').click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(root.querySelector('forum-notification-preferences')).not.toBeNull();
+    expect(store.notificationPreferences).toHaveBeenCalled();
+    expect(root.textContent).not.toContain('Edit details');
+    expect(root.textContent).not.toContain('+ Add');
+    button(root, 'Add email').click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(root.querySelector('forum-notification-preferences')).toBeNull();
+    expect(root.querySelector('#account-section-heading')?.textContent).toContain(
+      'Personal details',
+    );
+    expect(root.querySelector('form [name="email"]')).not.toBeNull();
   });
 });

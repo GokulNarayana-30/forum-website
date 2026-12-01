@@ -350,6 +350,7 @@ export const PRIVACY_POLICY: LegalDoc = {
           "kind": "ul",
           "items": [
             "<strong>Booking updates</strong> (confirmation, phlebotomist, report ready) are sent by push notification and, for key events, by SMS and email. You can switch off booking update notifications in Notifications. The in-app list of messages remains.",
+            "<strong>Email updates</strong> (booking and report updates by email) can be switched off separately in Notifications.",
             "<strong>Sign-in codes</strong> are always sent, because they are needed to keep your account secure.",
             "<strong>Reminders and offers</strong> are sent only if you allow them."
           ]

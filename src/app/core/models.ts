@@ -241,6 +241,35 @@ export const steps = ['Patients & address', 'Collection time', 'Coupon & review'
 /** The checkout steps by name, so no screen or rule depends on a bare index. */
 export const CHECKOUT_STEP = { people: 0, slot: 1, review: 2 } as const;
 
+/** The notification switches the website shows (quick 261201-nha); marketing is not one of them. */
+export const NOTIFICATION_CHANNELS = ['booking_updates', 'email_updates', 'reminders'] as const;
+export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
+export interface NotificationPreferences {
+  booking_updates: boolean;
+  email_updates: boolean;
+  reminders: boolean;
+}
+export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  booking_updates: true,
+  email_updates: true,
+  reminders: true,
+};
+/**
+ * Reads GET/PUT /me/notification-preferences. Null unless booking_updates and reminders are
+ * booleans. An API without email_updates (before migration 20261201000000) means it is on, as in
+ * the app. Any other key (offers) is ignored.
+ */
+export function readNotificationPreferences(value: unknown): NotificationPreferences | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v['booking_updates'] !== 'boolean' || typeof v['reminders'] !== 'boolean') return null;
+  return {
+    booking_updates: v['booking_updates'],
+    email_updates: typeof v['email_updates'] === 'boolean' ? v['email_updates'] : true,
+    reminders: v['reminders'],
+  };
+}
+
 /** A Home banner as the website shows it. The text comes from the API; the picture is the website one only. */
 export interface WebBanner {
   id: string;

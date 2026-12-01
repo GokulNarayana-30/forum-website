@@ -233,6 +233,9 @@ dd {
   display: block;
   margin-top: 7px;
 }
+.field-error {
+  color: #9b2424;
+}
 .form-actions {
   display: flex;
   gap: 12px;
@@ -323,6 +326,9 @@ dd {
   .account-nav svg {
     width: 16px;
     height: 16px;
+  }
+  .account-nav button:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
   .sidebar-foot {
     display: flex;

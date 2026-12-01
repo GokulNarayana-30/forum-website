@@ -482,311 +482,326 @@
           <div class="checkout-layout">
             <section class="panel">
               <p class="eyebrow">STEP {{ store.step() + 1 }} OF {{ steps.length }}</p>
-              <h2 id="checkout-step-heading" tabindex="-1">{{ steps[store.step()] }}</h2>
-              @switch (store.step()) {
-                @case (STEP.people) {
-                  <h3 class="step-section first">Who are these tests for?</h3>
-                  @for (line of store.lines(); track line.id) {
-                    <div class="patient-line">
-                      <h3>{{ line.item_name }}</h3>
-                      <label
-                        >Patient<select
-                          [disabled]="!store.canEdit()"
-                          [ngModel]="line.person_id"
-                          (ngModelChange)="store.assign(line, $event)"
+              <h2 id="checkout-step-heading" tabindex="-1">
+                {{
+                  store.emailStep()
+                    ? 'Get booking and report updates by email?'
+                    : steps[store.step()]
+                }}
+              </h2>
+              @if (store.emailStep()) {
+                <forum-checkout-email-step (back)="back()" (answered)="emailStepAnswered()" />
+              } @else {
+                @switch (store.step()) {
+                  @case (STEP.people) {
+                    <h3 class="step-section first">Who are these tests for?</h3>
+                    @for (line of store.lines(); track line.id) {
+                      <div class="patient-line">
+                        <h3>{{ line.item_name }}</h3>
+                        <label
+                          >Patient<select
+                            [disabled]="!store.canEdit()"
+                            [ngModel]="line.person_id"
+                            (ngModelChange)="store.assign(line, $event)"
+                          >
+                            @for (person of store.people(); track person.id) {
+                              <option [value]="person.id">
+                                {{ person.name || 'Me' }} ({{ person.relation }})
+                              </option>
+                            }
+                          </select></label
                         >
-                          @for (person of store.people(); track person.id) {
-                            <option [value]="person.id">
-                              {{ person.name || 'Me' }} ({{ person.relation }})
-                            </option>
-                          }
-                        </select></label
-                      >
+                      </div>
+                    }
+                    @for (issue of store.snapshot()?.issues ?? []; track $index) {
+                      <p class="inline-error">
+                        This cart needs attention: {{ issue.kind.replaceAll('_', ' ') }}. Complete
+                        patient details in Account or change the selection.
+                      </p>
+                    }
+                    <a class="text-link" routerLink="/account">Manage patient details & family →</a>
+                    <h3 class="step-section">Where should we collect?</h3>
+                    <div class="address-list">
+                      @for (address of store.addresses(); track address.id) {
+                        <button
+                          class="choice"
+                          [class.chosen]="store.address()?.id === address.id"
+                          [disabled]="!store.canEdit()"
+                          [attr.aria-pressed]="store.address()?.id === address.id"
+                          (click)="store.chooseAddress(address.id)"
+                        >
+                          <strong>{{ address.type }}</strong
+                          ><span>{{ address.house }}, {{ address.street }} {{ address.area }}</span
+                          ><span>{{ address.pincode }}</span>
+                        </button>
+                      } @empty {
+                        <p>No saved addresses yet. Add an address in Account.</p>
+                      }
                     </div>
+                    <p class="hint">Changing the address clears the previous collection slot.</p>
+                    <a class="text-link" routerLink="/account">Manage saved addresses →</a>
                   }
-                  @for (issue of store.snapshot()?.issues ?? []; track $index) {
-                    <p class="inline-error">
-                      This cart needs attention: {{ issue.kind.replaceAll('_', ' ') }}. Complete
-                      patient details in Account or change the selection.
-                    </p>
-                  }
-                  <a class="text-link" routerLink="/account">Manage patient details & family →</a>
-                  <h3 class="step-section">Where should we collect?</h3>
-                  <div class="address-list">
-                    @for (address of store.addresses(); track address.id) {
-                      <button
-                        class="choice"
-                        [class.chosen]="store.address()?.id === address.id"
-                        [disabled]="!store.canEdit()"
-                        [attr.aria-pressed]="store.address()?.id === address.id"
-                        (click)="store.chooseAddress(address.id)"
-                      >
-                        <strong>{{ address.type }}</strong
-                        ><span>{{ address.house }}, {{ address.street }} {{ address.area }}</span
-                        ><span>{{ address.pincode }}</span>
-                      </button>
-                    } @empty {
-                      <p>No saved addresses yet. Add an address in Account.</p>
+                  @case (STEP.slot) {
+                    <h3 class="step-section first">Choose a collection time</h3>
+                    @if (store.preview()) {
+                      <p class="notice-box">
+                        These are fixed example slots, not real availability.
+                      </p>
                     }
-                  </div>
-                  <p class="hint">Changing the address clears the previous collection slot.</p>
-                  <a class="text-link" routerLink="/account">Manage saved addresses →</a>
-                }
-                @case (STEP.slot) {
-                  <h3 class="step-section first">Choose a collection time</h3>
-                  @if (store.preview()) {
-                    <p class="notice-box">These are fixed example slots, not real availability.</p>
-                  }
-                  @if (!store.address()) {
-                    <p>Choose a collection address in the previous step first.</p>
-                  } @else if (!slotDays().length) {
-                    <p>
-                      No collection times are available for this address. Choose another address or
-                      try again later.
-                    </p>
-                    @if (!store.preview() && store.address(); as addr) {
-                      <button
-                        type="button"
-                        class="button outline"
-                        [disabled]="store.busy()"
-                        (click)="store.requestServiceAlert(addr.pincode)"
-                      >
-                        Notify me when we collect in {{ addr.pincode }}
-                      </button>
-                    }
-                  } @else {
-                    <div class="day-strip" role="tablist" aria-label="Collection day">
-                      @for (day of slotDays(); track day.key) {
+                    @if (!store.address()) {
+                      <p>Choose a collection address in the previous step first.</p>
+                    } @else if (!slotDays().length) {
+                      <p>
+                        No collection times are available for this address. Choose another address
+                        or try again later.
+                      </p>
+                      @if (!store.preview() && store.address(); as addr) {
                         <button
                           type="button"
-                          role="tab"
-                          class="day-tab"
-                          [class.active]="activeDay()?.key === day.key"
-                          [attr.aria-selected]="activeDay()?.key === day.key"
-                          [disabled]="!store.canEdit() || !day.open"
-                          (click)="chosenDay.set(day.key)"
+                          class="button outline"
+                          [disabled]="store.busy()"
+                          (click)="store.requestServiceAlert(addr.pincode)"
                         >
-                          <strong>{{ day.title }}</strong
-                          ><span>{{ day.date }}</span
-                          ><small>{{
-                            day.open ? day.open + (day.open === 1 ? ' time' : ' times') : 'Full'
-                          }}</small>
+                          Notify me when we collect in {{ addr.pincode }}
                         </button>
                       }
-                    </div>
-                    @if (activeDay(); as day) {
-                      @for (group of day.groups; track group.period) {
-                        <p class="slot-period">{{ group.period }}</p>
-                        <div class="slot-grid">
-                          @for (slot of group.slots; track slot.id) {
-                            <button
-                              type="button"
-                              class="slot-chip"
-                              [class.chosen]="store.slot()?.id === slot.id"
-                              [attr.aria-pressed]="store.slot()?.id === slot.id"
-                              [disabled]="!store.canEdit() || slot.capacity_left < 1"
-                              (click)="store.chooseSlot(slot)"
-                            >
-                              <strong>{{ slotTimeRange(slot) }}</strong>
-                              @if (slot.capacity_left < 1) {
-                                <small>Full</small>
-                              } @else if (slot.capacity_left === 1) {
-                                <small>1 place left</small>
-                              } @else if (slot.best_for_fasting) {
-                                <small>Best for fasting</small>
-                              }
-                            </button>
-                          }
-                        </div>
+                    } @else {
+                      <div class="day-strip" role="tablist" aria-label="Collection day">
+                        @for (day of slotDays(); track day.key) {
+                          <button
+                            type="button"
+                            role="tab"
+                            class="day-tab"
+                            [class.active]="activeDay()?.key === day.key"
+                            [attr.aria-selected]="activeDay()?.key === day.key"
+                            [disabled]="!store.canEdit() || !day.open"
+                            (click)="chosenDay.set(day.key)"
+                          >
+                            <strong>{{ day.title }}</strong
+                            ><span>{{ day.date }}</span
+                            ><small>{{
+                              day.open ? day.open + (day.open === 1 ? ' time' : ' times') : 'Full'
+                            }}</small>
+                          </button>
+                        }
+                      </div>
+                      @if (activeDay(); as day) {
+                        @for (group of day.groups; track group.period) {
+                          <p class="slot-period">{{ group.period }}</p>
+                          <div class="slot-grid">
+                            @for (slot of group.slots; track slot.id) {
+                              <button
+                                type="button"
+                                class="slot-chip"
+                                [class.chosen]="store.slot()?.id === slot.id"
+                                [attr.aria-pressed]="store.slot()?.id === slot.id"
+                                [disabled]="!store.canEdit() || slot.capacity_left < 1"
+                                (click)="store.chooseSlot(slot)"
+                              >
+                                <strong>{{ slotTimeRange(slot) }}</strong>
+                                @if (slot.capacity_left < 1) {
+                                  <small>Full</small>
+                                } @else if (slot.capacity_left === 1) {
+                                  <small>1 place left</small>
+                                } @else if (slot.best_for_fasting) {
+                                  <small>Best for fasting</small>
+                                }
+                              </button>
+                            }
+                          </div>
+                        }
                       }
                     }
-                  }
-                  @if (store.slot()) {
-                    <p class="hint">
-                      {{
-                        store.preview()
-                          ? 'Sample slot selected.'
-                          : 'Your slot is held for a short time. If it expires, choose a time again.'
-                      }}
-                    </p>
-                  }
-                  <!-- Fasting only when a test needs it (owner, 2026-11-22): a popup, then this reminder. -->
-                  @if (store.needsFasting()) {
-                    <p class="fasting-reminder">
-                      <strong>Fasting required</strong> · {{ fastingHoursShort() }}
-                      <button class="text-link" type="button" (click)="fastingOpen.set(true)">
-                        View instructions
-                      </button>
-                    </p>
-                  }
-                  <forum-fasting-dialog
-                    [open]="fastingOpen()"
-                    [minHours]="fastingHours().min"
-                    [maxHours]="fastingHours().max"
-                    [instructions]="store.snapshot()?.preparation?.instructions ?? []"
-                    (acknowledged)="acknowledgeFasting()"
-                  />
-                }
-                @case (STEP.review) {
-                  <h3 class="step-section first">Have a coupon?</h3>
-                  <form class="coupon-form" (ngSubmit)="store.coupon(couponCode)">
-                    <label
-                      >Coupon code<input
-                        name="coupon"
-                        [(ngModel)]="couponCode"
-                        placeholder="Enter code"
-                        maxlength="64" /></label
-                    ><button
-                      class="button outline"
-                      [disabled]="!store.canEdit() || !couponCode.trim()"
-                    >
-                      Apply
-                    </button>
-                  </form>
-                  @if (store.quote()?.applied_coupon; as coupon) {
-                    <div class="notice-box">
-                      {{ coupon.code }} applied · {{ money(coupon.saving_paise) }} saving
-                      <button
-                        class="text-link"
-                        [disabled]="!store.canEdit()"
-                        (click)="store.coupon('')"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  }
-                  <p class="hint">Coupon conditions and discounts are checked by the server.</p>
-                  <h3 class="step-section">One last look</h3>
-                  <div class="review-block">
-                    <h3>Patients & tests</h3>
-                    @for (line of store.lines(); track line.id) {
-                      <p>
-                        {{ line.item_name }} —
-                        @for (person of store.people(); track person.id) {
-                          @if (person.id === line.person_id) {
-                            <strong>{{ person.name || 'Me' }}</strong>
-                          }
-                        }
+                    @if (store.slot()) {
+                      <p class="hint">
+                        {{
+                          store.preview()
+                            ? 'Sample slot selected.'
+                            : 'Your slot is held for a short time. If it expires, choose a time again.'
+                        }}
                       </p>
                     }
-                  </div>
-                  <div class="review-block">
-                    <h3>Collection address</h3>
-                    <p>
-                      {{ store.address()?.house }}, {{ store.address()?.area }} ·
-                      {{ store.address()?.pincode }}
-                    </p>
-                  </div>
-                  <div class="review-block">
-                    <h3>Collection time</h3>
-                    <p>{{ instant(store.slot()?.starts_at) }}</p>
-                  </div>
-                  <div class="review-block">
-                    <h3>Payment & cancellation</h3>
-                    @if (store.canPayOnline()) {
-                      <label class="check payment-choice">
-                        <input
-                          name="paymentChoice"
-                          type="radio"
-                          value="payu"
-                          [ngModel]="store.paymentChoice()"
-                          (ngModelChange)="store.preferredPayment.set($event)"
-                          [disabled]="!store.canEdit()"
-                        />
-                        <span>Pay online (UPI, card, netbanking)</span>
-                      </label>
-                      <label class="check payment-choice">
-                        <input
-                          name="paymentChoice"
-                          type="radio"
-                          value="pay_at_collection"
-                          [ngModel]="store.paymentChoice()"
-                          (ngModelChange)="store.preferredPayment.set($event)"
-                          [disabled]="!store.canEdit()"
-                        />
-                        <span>Pay at collection (cash or UPI)</span>
-                      </label>
-                    } @else {
-                      <p>Pay at collection (cash or UPI)</p>
-                    }
-                    @if (store.showOnlinePaymentOff()) {
-                      <p class="notice-box" data-testid="online-payment-off">
-                        Online payment is unavailable right now. You can book and pay the
-                        phlebotomist at collection, or try again later.
+                    <!-- Fasting only when a test needs it (owner, 2026-11-22): a popup, then this reminder. -->
+                    @if (store.needsFasting()) {
+                      <p class="fasting-reminder">
+                        <strong>Fasting required</strong> · {{ fastingHoursShort() }}
+                        <button class="text-link" type="button" (click)="fastingOpen.set(true)">
+                          View instructions
+                        </button>
                       </p>
                     }
-                    <p>
-                      {{
-                        store.preview()
-                          ? 'Cancellation and rescheduling rules are confirmed by Forum for live bookings.'
-                          : store.paymentChoice() === 'payu'
-                            ? 'You can cancel or reschedule free of charge before the cut-off. If you cancel in time, your online payment is refunded in full to the same payment method.'
-                            : store.policy()
-                      }}
-                    </p>
-                  </div>
-                  @if (store.priceChanged()) {
-                    <div class="notice-box">
-                      <p>
-                        Your total has changed. Review the summary and accept it before booking.
-                      </p>
-                      <button
+                    <forum-fasting-dialog
+                      [open]="fastingOpen()"
+                      [minHours]="fastingHours().min"
+                      [maxHours]="fastingHours().max"
+                      [instructions]="store.snapshot()?.preparation?.instructions ?? []"
+                      (acknowledged)="acknowledgeFasting()"
+                    />
+                  }
+                  @case (STEP.review) {
+                    <h3 class="step-section first">Have a coupon?</h3>
+                    <form class="coupon-form" (ngSubmit)="store.coupon(couponCode)">
+                      <label
+                        >Coupon code<input
+                          name="coupon"
+                          [(ngModel)]="couponCode"
+                          placeholder="Enter code"
+                          maxlength="64" /></label
+                      ><button
                         class="button outline"
-                        [disabled]="store.busy()"
-                        (click)="store.acceptPrice()"
+                        [disabled]="!store.canEdit() || !couponCode.trim()"
                       >
-                        Accept updated total
+                        Apply
                       </button>
+                    </form>
+                    @if (store.quote()?.applied_coupon; as coupon) {
+                      <div class="notice-box">
+                        {{ coupon.code }} applied · {{ money(coupon.saving_paise) }} saving
+                        <button
+                          class="text-link"
+                          [disabled]="!store.canEdit()"
+                          (click)="store.coupon('')"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    }
+                    <p class="hint">Coupon conditions and discounts are checked by the server.</p>
+                    <h3 class="step-section">One last look</h3>
+                    <div class="review-block">
+                      <h3>Patients & tests</h3>
+                      @for (line of store.lines(); track line.id) {
+                        <p>
+                          {{ line.item_name }} —
+                          @for (person of store.people(); track person.id) {
+                            @if (person.id === line.person_id) {
+                              <strong>{{ person.name || 'Me' }}</strong>
+                            }
+                          }
+                        </p>
+                      }
                     </div>
+                    <div class="review-block">
+                      <h3>Collection address</h3>
+                      <p>
+                        {{ store.address()?.house }}, {{ store.address()?.area }} ·
+                        {{ store.address()?.pincode }}
+                      </p>
+                    </div>
+                    <div class="review-block">
+                      <h3>Collection time</h3>
+                      <p>{{ instant(store.slot()?.starts_at) }}</p>
+                    </div>
+                    <div class="review-block">
+                      <h3>Payment & cancellation</h3>
+                      @if (store.canPayOnline()) {
+                        <label class="check payment-choice">
+                          <input
+                            name="paymentChoice"
+                            type="radio"
+                            value="payu"
+                            [ngModel]="store.paymentChoice()"
+                            (ngModelChange)="store.preferredPayment.set($event)"
+                            [disabled]="!store.canEdit()"
+                          />
+                          <span>Pay online (UPI, card, netbanking)</span>
+                        </label>
+                        <label class="check payment-choice">
+                          <input
+                            name="paymentChoice"
+                            type="radio"
+                            value="pay_at_collection"
+                            [ngModel]="store.paymentChoice()"
+                            (ngModelChange)="store.preferredPayment.set($event)"
+                            [disabled]="!store.canEdit()"
+                          />
+                          <span>Pay at collection (cash or UPI)</span>
+                        </label>
+                      } @else {
+                        <p>Pay at collection (cash or UPI)</p>
+                      }
+                      @if (store.showOnlinePaymentOff()) {
+                        <p class="notice-box" data-testid="online-payment-off">
+                          Online payment is unavailable right now. You can book and pay the
+                          phlebotomist at collection, or try again later.
+                        </p>
+                      }
+                      <p>
+                        {{
+                          store.preview()
+                            ? 'Cancellation and rescheduling rules are confirmed by Forum for live bookings.'
+                            : store.paymentChoice() === 'payu'
+                              ? 'You can cancel or reschedule free of charge before the cut-off. If you cancel in time, your online payment is refunded in full to the same payment method.'
+                              : store.policy()
+                        }}
+                      </p>
+                    </div>
+                    @if (store.priceChanged()) {
+                      <div class="notice-box">
+                        <p>
+                          Your total has changed. Review the summary and accept it before booking.
+                        </p>
+                        <button
+                          class="button outline"
+                          [disabled]="store.busy()"
+                          (click)="store.acceptPrice()"
+                        >
+                          Accept updated total
+                        </button>
+                      </div>
+                    }
+                    <label class="check"
+                      ><input
+                        type="checkbox"
+                        [disabled]="!store.canEdit()"
+                        [ngModel]="store.consent()"
+                        (ngModelChange)="store.setConsent($event)"
+                      /><span
+                        >I consent to the selected diagnostic tests and home sample collection for
+                        the listed patients, and confirm I am authorised to book for them. I have
+                        read the {{ store.needsFasting() ? 'fasting instructions and ' : ''
+                        }}<a routerLink="/privacy">privacy notice</a>.</span
+                      ></label
+                    >
+                    <p class="hint">
+                      Marketing consent is optional and is not requested with this booking.
+                    </p>
                   }
-                  <label class="check"
-                    ><input
-                      type="checkbox"
-                      [disabled]="!store.canEdit()"
-                      [ngModel]="store.consent()"
-                      (ngModelChange)="store.setConsent($event)"
-                    /><span
-                      >I consent to the selected diagnostic tests and home sample collection for the
-                      listed patients, and confirm I am authorised to book for them. I have read the
-                      {{ store.needsFasting() ? 'fasting instructions and ' : ''
-                      }}<a routerLink="/privacy">privacy notice</a>.</span
-                    ></label
-                  >
-                  <p class="hint">
-                    Marketing consent is optional and is not requested with this booking.
-                  </p>
                 }
-              }
-              <div class="actions step-actions">
-                <button
-                  class="button outline"
-                  [disabled]="!store.canEdit() || store.step() === STEP.people"
-                  (click)="back()"
-                >
-                  ← Back
-                </button>
-                @if (store.step() < STEP.review) {
-                  <button class="button" [disabled]="!store.canEdit()" (click)="next()">
-                    Continue →
-                  </button>
-                } @else {
+                <div class="actions step-actions">
                   <button
-                    class="button"
-                    [disabled]="
-                      store.busy() || !store.consent() || store.priceChanged() || !!store.attempt()
-                    "
-                    (click)="place()"
+                    class="button outline"
+                    [disabled]="!store.canEdit() || store.step() === STEP.people"
+                    (click)="back()"
                   >
-                    {{
-                      store.preview()
-                        ? 'Finish preview'
-                        : store.paymentChoice() === 'payu'
-                          ? 'Book and pay online'
-                          : 'Confirm booking · Pay at collection'
-                    }}
+                    ← Back
                   </button>
-                }
-              </div>
+                  @if (store.step() < STEP.review) {
+                    <button class="button" [disabled]="!store.canEdit()" (click)="next()">
+                      Continue →
+                    </button>
+                  } @else {
+                    <button
+                      class="button"
+                      [disabled]="
+                        store.busy() ||
+                        !store.consent() ||
+                        store.priceChanged() ||
+                        !!store.attempt()
+                      "
+                      (click)="place()"
+                    >
+                      {{
+                        store.preview()
+                          ? 'Finish preview'
+                          : store.paymentChoice() === 'payu'
+                            ? 'Book and pay online'
+                            : 'Confirm booking · Pay at collection'
+                      }}
+                    </button>
+                  }
+                </div>
+              }
             </section>
             <forum-online-off-dialog
               [open]="onlineOffOpen()"

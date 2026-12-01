@@ -32,8 +32,13 @@ import {
   itemPrice,
   WebBanner,
   readBanners,
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  NotificationChannel,
+  NotificationPreferences,
+  readNotificationPreferences,
 } from './models';
 import { WebsiteClock } from './clock';
+import { isValidEmail } from './email';
 import { previewCatalog } from './preview-catalog';
 
 interface Outcome {
@@ -86,6 +91,8 @@ export class WebsiteStore {
   readonly ready = signal(false);
   readonly busy = signal(false);
   readonly error = signal('');
+  /** The request fields the last failed run's 422 named (for example 'email'); empty otherwise. */
+  readonly errorFields = signal<string[]>([]);
   readonly message = signal('');
   readonly preview = computed(() => this.api.config().mode === 'preview');
   readonly items = signal<Item[]>(previewCatalog.items as Item[]);
@@ -104,6 +111,13 @@ export class WebsiteStore {
   readonly slot = signal<Slot | null>(null);
   readonly held = signal(false);
   readonly step = signal(0);
+  /**
+   * The optional "Get booking and report updates by email?" question (quick 261201-nha) is open:
+   * shown at Coupon & review instead of the review body, for a signed-in customer with no email.
+   */
+  readonly emailStep = signal(false);
+  /** The email question was answered (saved or skipped) in this booking. In memory only. */
+  private checkoutEmailAnswered = false;
   readonly consent = signal(false);
   readonly preparationRead = signal(false);
   /**
@@ -192,16 +206,20 @@ export class WebsiteStore {
     this.attempt.set(null);
     this.step.set(CHECKOUT_STEP.people);
     this.consent.set(false);
+    this.emailStep.set(false);
+    this.checkoutEmailAnswered = false;
   }
   async run(action: () => Promise<void>): Promise<boolean> {
     if (this.busy()) return false;
     this.busy.set(true);
     this.error.set('');
+    this.errorFields.set([]);
     this.message.set('');
     try {
       await action();
       return true;
     } catch (e) {
+      this.errorFields.set(e instanceof WebsiteError ? e.fields : []);
       this.error.set(
         e instanceof WebsiteError
           ? e.message
@@ -613,6 +631,8 @@ export class WebsiteStore {
     this.attempt.set(null);
     this.step.set(CHECKOUT_STEP.people);
     this.consent.set(false);
+    this.emailStep.set(false);
+    this.checkoutEmailAnswered = false;
     this.terms.set(false);
     this.error.set('');
     this.message.set('You have signed out.');
@@ -712,6 +732,7 @@ export class WebsiteStore {
   async next(): Promise<boolean> {
     if (this.busy() || this.attempt()) return false;
     const index = this.step();
+    let askEmail = false;
     if (index === CHECKOUT_STEP.people) {
       if (!this.lines().length || this.hasIssues()) {
         this.error.set('Resolve the cart warnings before continuing.');
@@ -735,19 +756,75 @@ export class WebsiteStore {
         const ok = await this.run(async () => {
           await this.refreshCart();
           await this.refreshPaymentPolicy();
+          askEmail = await this.needsEmailStep();
         });
         if (!ok) return false;
+        if (!this.signedIn()) return false;
       }
     }
     this.error.set('');
-    this.step.set(Math.min(CHECKOUT_STEP.review, index + 1));
+    const target = Math.min(CHECKOUT_STEP.review, index + 1);
+    this.step.set(target);
+    this.emailStep.set(askEmail && target === CHECKOUT_STEP.review);
     return true;
   }
   back(): void {
     if (this.canEdit()) {
       this.step.update((i) => Math.max(0, i - 1));
       this.consent.set(false);
+      this.emailStep.set(false);
     }
+  }
+  /**
+   * Whether to ask for an email before review: a signed-in live customer whose profile has none,
+   * not yet asked in this booking. Reads the profile fresh; never throws, so a failed read only
+   * skips the question and never blocks checkout.
+   */
+  private async needsEmailStep(): Promise<boolean> {
+    if (this.preview() || this.checkoutEmailAnswered || !this.signedIn()) return false;
+    const cached = this.profile();
+    if (cached?.email?.trim()) return false;
+    try {
+      const fresh = await this.api.request<Profile>('/me');
+      if (!fresh || typeof fresh !== 'object' || typeof fresh.id !== 'string') return false;
+      if (cached && cached.id !== fresh.id) return false;
+      if (!this.signedIn()) return false;
+      this.profile.set(fresh);
+      return !(typeof fresh.email === 'string' && fresh.email.trim());
+    } catch {
+      return false;
+    }
+  }
+  /**
+   * Save & continue on the email question: saves only the email (PATCH /me/details keeps every
+   * other profile field) and opens review. Never shows the global error banner; the step shows
+   * its own message.
+   */
+  async saveCheckoutEmail(value: string): Promise<'saved' | 'invalid' | 'failed'> {
+    if (this.preview() || !this.emailStep() || this.busy()) return 'failed';
+    const email = value.trim();
+    if (!email || !isValidEmail(email)) return 'invalid';
+    const owner = this.profile()?.id ?? null;
+    this.busy.set(true);
+    try {
+      const saved = await this.api.request<Profile>('/me/details', 'PATCH', { email });
+      if (!this.signedIn() || (this.profile()?.id ?? null) !== owner) return 'failed';
+      if (saved && typeof saved === 'object' && (owner === null || saved.id === owner))
+        this.profile.set(saved);
+      else if (owner !== null) return 'failed';
+      this.checkoutEmailAnswered = true;
+      this.emailStep.set(false);
+      return 'saved';
+    } catch (e) {
+      return e instanceof WebsiteError && e.fields.includes('email') ? 'invalid' : 'failed';
+    } finally {
+      this.busy.set(false);
+    }
+  }
+  /** Skip on the email question: nothing is saved, review opens. */
+  skipCheckoutEmail(): void {
+    this.checkoutEmailAnswered = true;
+    this.emailStep.set(false);
   }
   async coupon(code: string): Promise<void> {
     if (!this.canEdit()) return;
@@ -850,7 +927,8 @@ export class WebsiteStore {
           !this.preparationDone() ||
           !this.held() ||
           this.hasIssues() ||
-          this.priceChanged()
+          this.priceChanged() ||
+          this.emailStep()
         )
           throw new WebsiteError(
             'incomplete',
@@ -1002,6 +1080,8 @@ export class WebsiteStore {
     this.held.set(false);
     this.consent.set(false);
     this.preparationRead.set(false);
+    this.emailStep.set(false);
+    this.checkoutEmailAnswered = false;
   }
   private isPaymentOwner(owner: string): boolean {
     return this.browser && !this.preview() && this.signedIn() && this.profile()?.id === owner;
@@ -1180,10 +1260,17 @@ export class WebsiteStore {
     });
   }
 
-  async saveProfile(name: string, dob: string, gender: string, phone: string): Promise<void> {
+  /** Saves the account holder's details; [email] is already trimmed, null for none (clears it). */
+  async saveProfile(
+    name: string,
+    dob: string,
+    gender: string,
+    phone: string,
+    email: string | null,
+  ): Promise<void> {
     if (this.preview()) return;
     await this.run(async () => {
-      const p = await this.patchProfile(name, this.profile()?.email ?? null, dob, gender);
+      const p = await this.patchProfile(name, email, dob, gender);
       this.profile.set(p);
       if (phone) await this.api.request('/me/mobile', 'PUT', { phone });
       await this.loadAccount();
@@ -1304,6 +1391,37 @@ export class WebsiteStore {
       this.message.set('Your booking has been cancelled.');
     });
     return cancelled;
+  }
+  /**
+   * The account's notification switches (quick 261201-nha). Not run through run(): the
+   * Notifications section shows its own messages, without the global busy state or banner.
+   */
+  async notificationPreferences(): Promise<NotificationPreferences> {
+    if (this.preview()) return { ...DEFAULT_NOTIFICATION_PREFERENCES };
+    return this.preferenceRequest(() => this.api.request<unknown>('/me/notification-preferences'));
+  }
+  /** Turns one notification channel on or off at once; answers every switch as saved. */
+  async setNotificationPreference(
+    channel: NotificationChannel,
+    enabled: boolean,
+  ): Promise<NotificationPreferences> {
+    if (this.preview())
+      throw new WebsiteError('preview', 'This preview does not save notification choices.');
+    return this.preferenceRequest(() =>
+      this.api.request<unknown>('/me/notification-preferences', 'PUT', { channel, enabled }),
+    );
+  }
+  private async preferenceRequest(
+    send: () => Promise<unknown>,
+  ): Promise<NotificationPreferences> {
+    const signedOut = () => new WebsiteError('sign_in', 'Please sign in again to continue.');
+    if (!this.signedIn()) throw signedOut();
+    const owner = this.profile()?.id ?? null;
+    const answer = await send();
+    if (!this.signedIn() || (this.profile()?.id ?? null) !== owner) throw signedOut();
+    const preferences = readNotificationPreferences(answer);
+    if (!preferences) throw new WebsiteError('response');
+    return preferences;
   }
   async requestServiceAlert(pincode: string): Promise<boolean> {
     if (this.preview() || !this.signedIn()) return false;

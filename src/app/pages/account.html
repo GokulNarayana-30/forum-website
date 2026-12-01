@@ -77,7 +77,12 @@
                 <h2 id="account-section-heading">{{ item.title }}</h2>
                 <p>{{ item.hint }}</p>
               </div>
-              @if (!store.preview() && section() !== 'support' && !editing()) {
+              @if (
+                !store.preview() &&
+                section() !== 'support' &&
+                section() !== 'notifications' &&
+                !editing()
+              ) {
                 <button
                   type="button"
                   class="button outline small"
@@ -129,6 +134,29 @@
                       <option value="other">Other</option>
                     </select></label
                   >
+                  <label
+                    >Email <span class="optional">(optional)</span
+                    ><input
+                      name="email"
+                      type="email"
+                      inputmode="email"
+                      autocomplete="email"
+                      [attr.maxlength]="emailMax"
+                      [(ngModel)]="profileForm.email"
+                      (ngModelChange)="emailChanged()"
+                      [attr.aria-invalid]="emailError() ? 'true' : null"
+                      [attr.aria-describedby]="
+                        emailError()
+                          ? 'profile-email-hint profile-email-error'
+                          : 'profile-email-hint'
+                      "
+                    /><small id="profile-email-hint">You can leave this empty.</small>
+                    @if (emailError()) {
+                      <small class="field-error" id="profile-email-error" role="alert">{{
+                        emailError()
+                      }}</small>
+                    }
+                  </label>
                   <div class="readonly-field">
                     <span class="readonly-label">Mobile number</span>
                     <span>{{ mobileText() }}</span>
@@ -464,6 +492,9 @@
               <p class="section-footnote">
                 Collection availability is checked for your pincode during checkout.
               </p>
+            }
+            @case ('notifications') {
+              <forum-notification-preferences (addEmail)="openEmail()" />
             }
             @case ('support') {
               <div class="support-links">
