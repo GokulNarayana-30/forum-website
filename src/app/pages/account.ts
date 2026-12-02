@@ -114,8 +114,15 @@ export class Account {
     this.saveError.set('');
     this.emailError.set('');
   }
+  /** The trimmed profile email shown when Edit details opened ('' when none). */
+  private emailAtOpen = '';
   protected edit(): void {
+    if (!this.store.canEdit()) return;
     const profile = this.store.profile();
+    // Personal details open only once the profile has loaded: the save replaces every field, so a
+    // form opened on an empty profile could wipe an email it never showed (AUDIT-4).
+    if (this.section() === 'profile' && !profile) return;
+    this.emailAtOpen = profile?.email?.trim() ?? '';
     this.profileForm = {
       name: profile?.name ?? '',
       dob: profile?.date_of_birth ?? '',
@@ -133,6 +140,7 @@ export class Account {
   }
   /** Add email in Notifications: opens Personal details in Edit details, with the Email field. */
   protected openEmail(): void {
+    if (!this.store.profile() || !this.store.canEdit()) return;
     this.select('profile');
     this.edit();
   }
@@ -207,13 +215,20 @@ export class Account {
         this.emailError.set('Enter a valid email address.');
         return;
       }
+      // An empty field clears the email only when the form showed one; otherwise the current
+      // profile email (which may have arrived after the form opened) is kept, never wiped.
+      const sent = email || (this.emailAtOpen ? null : (this.store.profile()?.email ?? null));
       // The mobile is changed only by code (Verify), never saved from this form.
-      await this.store.saveProfile(p.name, p.dob, p.gender, '', email || null);
+      await this.store.saveProfile(p.name, p.dob, p.gender, '', sent);
       const fields = this.store.errorFields();
       if (this.store.error() && fields.includes('email')) {
         this.emailError.set('Enter a valid email address.');
-        // Only the email was refused: the inline message says it all.
-        if (fields.every((field) => field === 'email')) return;
+        // Only the email was refused: the inline message says it all, without the global banner.
+        if (fields.every((field) => field === 'email')) {
+          this.store.error.set('');
+          this.store.errorFields.set([]);
+          return;
+        }
       }
     } else if (section === 'family') await this.store.addFamily(this.familyForm);
     else if (section === 'addresses') {

@@ -14,7 +14,13 @@ function fakeStore() {
     canEdit: signal(true),
     error: signal(''),
     errorFields: signal<string[]>([]),
-    profile: signal({
+    profile: signal<{
+      name: string;
+      date_of_birth: string;
+      gender: string;
+      phone: string;
+      email: string | null;
+    } | null>({
       name: 'Sample customer',
       date_of_birth: '1990-01-01',
       gender: 'male',
@@ -423,10 +429,46 @@ describe('Customer account sections', () => {
       expect(email.getAttribute('aria-invalid')).toBe('true');
       expect(root.querySelector('form')).not.toBeNull();
       expect(root.querySelector('[role="status"]')).toBeNull();
+      // The inline message says it all: no global banner as well (AUDIT-5e).
+      expect(store.error()).toBe('');
+      expect(store.errorFields()).toEqual([]);
+    });
+    it('cannot open while the profile is still loading, so it never saves an email it did not show (AUDIT-4)', async () => {
+      store.profile.set(null);
+      const fixture = await render();
+      const root: HTMLElement = fixture.nativeElement;
+      const edit = button(root, 'Edit details');
+      expect(edit.disabled).toBe(true);
+      const account = fixture.componentInstance as unknown as {
+        edit(): void;
+        openEmail(): void;
+        editing(): boolean;
+      };
+      account.edit();
+      expect(account.editing()).toBe(false);
+      account.openEmail();
+      expect(account.editing()).toBe(false);
+      fixture.detectChanges();
+      expect(root.querySelector('form [name="email"]')).toBeNull();
+      expect(store.saveProfile).not.toHaveBeenCalled();
+    });
+    it('an email that arrives after the form opened empty is kept, not wiped with null (AUDIT-4)', async () => {
+      store.profile.set({ ...store.profile()!, email: null });
+      const { fixture, root, email } = await openEdit();
+      expect(email.value).toBe('');
+      store.profile.set({ ...store.profile()!, email: 'late@example.test' });
+      await typeAndSave(fixture, root, email, '');
+      expect(store.saveProfile).toHaveBeenLastCalledWith(
+        'Sample customer',
+        '1990-01-01',
+        'male',
+        '',
+        'late@example.test',
+      );
     });
   });
   it('has a Notifications section whose Add email opens Edit details (quick 261201-nha)', async () => {
-    store.profile.set({ ...store.profile(), email: '' });
+    store.profile.set({ ...store.profile()!, email: '' });
     const fixture = await render();
     const root: HTMLElement = fixture.nativeElement;
     button(root, 'Notifications').click();

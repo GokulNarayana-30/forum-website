@@ -38,7 +38,7 @@ interface Row {
       <ul class="pref-list">
         @for (row of rows; track row.channel) {
           <li>
-            @if (row.channel === 'email_updates' && !hasEmail()) {
+            @if (row.channel === 'email_updates' && !profileLoading() && !hasEmail()) {
               <div class="pref-row">
                 <span class="pref-text">
                   <span class="pref-title" id="pref-email_updates-title">{{ row.title }}</span>
@@ -69,7 +69,11 @@ interface Row {
               <label class="pref-row">
                 <span class="pref-text">
                   <span class="pref-title">{{ row.title }}</span>
-                  <small [id]="'pref-' + row.channel + '-hint'">{{ row.subtitle }}</small>
+                  <small [id]="'pref-' + row.channel + '-hint'">{{
+                    row.channel === 'email_updates' && profileLoading()
+                      ? 'Loading your details…'
+                      : row.subtitle
+                  }}</small>
                 </span>
                 @if (isSaving(row.channel)) {
                   <span class="pref-saving">Saving…</span>
@@ -214,10 +218,16 @@ export class NotificationPreferences {
   protected readonly loading = signal(false);
   protected readonly loadFailed = signal(false);
   private readonly saving = signal<ReadonlySet<NotificationChannel>>(new Set());
+  /** Counts saves started, so an answer knows whether another save began after it was sent. */
+  private saveSeq = 0;
   /** The value a switch shows while its change is being saved. */
   private readonly shown = signal<Partial<Record<NotificationChannel, boolean>>>({});
   protected readonly status = signal<{ kind: 'saved' | 'failed'; text: string } | null>(null);
   protected readonly hasEmail = computed(() => !!this.store.profile()?.email?.trim());
+  /** Live and the profile not loaded yet: whether there is an email is not known (AUDIT-5d). */
+  protected readonly profileLoading = computed(
+    () => !this.store.preview() && this.store.profile() === null,
+  );
 
   constructor() {
     if (this.store.preview()) this.loaded.set({ ...DEFAULT_NOTIFICATION_PREFERENCES });
@@ -245,9 +255,13 @@ export class NotificationPreferences {
     return this.shown()[channel] ?? this.loaded()?.[channel] ?? false;
   }
 
+  /** The component tracks its own saves, so the account being busy elsewhere does not lock it. */
   protected isDisabled(channel: NotificationChannel): boolean {
     return (
-      this.store.preview() || !this.store.canEdit() || this.isSaving(channel) || !this.loaded()
+      this.store.preview() ||
+      this.isSaving(channel) ||
+      !this.loaded() ||
+      (channel === 'email_updates' && this.profileLoading())
     );
   }
 
@@ -261,10 +275,17 @@ export class NotificationPreferences {
     }
     this.shown.update((shown) => ({ ...shown, [channel]: enabled }));
     this.saving.update((saving) => new Set(saving).add(channel));
+    const seq = ++this.saveSeq;
     this.status.set(null);
     try {
       const saved = await this.store.setNotificationPreference(channel, enabled);
-      this.loaded.set(saved);
+      // With another save started meanwhile (in flight or already answered), take only this channel
+      // from the answer: the other switch must keep the value its own save stored, not this possibly
+      // older reply (AUDIT-5a). A save on its own takes every value the server answered.
+      const alone = this.saveSeq === seq && this.saving().size === 1;
+      this.loaded.update((loaded) =>
+        loaded && !alone ? { ...loaded, [channel]: saved[channel] } : saved,
+      );
       this.dropShown(channel);
       input.checked = saved[channel];
       this.status.set({ kind: 'saved', text: 'Preference saved.' });

@@ -126,15 +126,19 @@ export class WebsiteApi {
       this.clearSession();
       throw new WebsiteError('sign_in', 'Please sign in again to continue.');
     }
+    // A response body can be read only once: a 422 is parsed here and reused below (AUDIT-11).
+    const unprocessable =
+      r.status === 422
+        ? ((await r.json().catch(() => null)) as {
+            details?: { fields?: { path?: unknown }[] };
+          } | null)
+        : null;
     if (
       r.status === 422 &&
       method === 'POST' &&
       (path === '/orders' || /^\/orders\/[0-9a-f-]+\/payu\/attempts$/i.test(path))
     ) {
-      const error = (await r.json().catch(() => null)) as {
-        details?: { fields?: { path?: unknown }[] };
-      } | null;
-      const fields = error?.details?.fields;
+      const fields = unprocessable?.details?.fields;
       if (Array.isArray(fields)) {
         if (path !== '/orders' && fields.some((field) => field?.path === 'email')) {
           throw new WebsiteError(
@@ -152,12 +156,9 @@ export class WebsiteApi {
     }
     if (!r.ok) {
       if (r.status === 422) {
-        const error = (await r.json().catch(() => null)) as {
-          details?: { fields?: { path?: unknown }[] };
-        } | null;
         const paths = [
           ...new Set(
-            (error?.details?.fields ?? [])
+            (unprocessable?.details?.fields ?? [])
               .map((f) => (typeof f?.path === 'string' ? f.path : ''))
               .filter(Boolean),
           ),

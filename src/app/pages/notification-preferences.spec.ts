@@ -167,16 +167,61 @@ describe('Account notifications (quick 261201-nha)', () => {
     ).toBe(false);
   });
 
-  it('disables every switch while the account cannot be edited', async () => {
+  it('keeps the switches enabled while the account is busy elsewhere (it tracks its own saves, AUDIT-5c)', async () => {
     store.canEdit.set(false);
+    store.setNotificationPreference.mockResolvedValue({ ...ALL_ON, reminders: false });
     const { fixture, root } = await render();
     const switches = Array.from(
       root.querySelectorAll('input[type="checkbox"]'),
     ) as HTMLInputElement[];
     expect(switches).toHaveLength(3);
-    expect(switches.every((s) => s.disabled)).toBe(true);
+    expect(switches.every((s) => !s.disabled)).toBe(true);
     toggle(switches[2]);
     fixture.detectChanges();
-    expect(store.setNotificationPreference).not.toHaveBeenCalled();
+    expect(store.setNotificationPreference).toHaveBeenCalledWith('reminders', false);
+  });
+
+  it('two saves whose replies arrive in reverse order keep each switch at the value its save stored (AUDIT-5a)', async () => {
+    const finish: Record<string, (value: unknown) => void> = {};
+    store.setNotificationPreference.mockImplementation(
+      (channel: string) => new Promise((resolve) => (finish[channel] = resolve)),
+    );
+    const { fixture, sw } = await render();
+    toggle(sw('booking_updates'));
+    fixture.detectChanges();
+    toggle(sw('email_updates'));
+    fixture.detectChanges();
+    expect(store.setNotificationPreference).toHaveBeenCalledTimes(2);
+    // The email save answers first, from before the booking save landed...
+    finish['email_updates']!({ booking_updates: true, email_updates: false, reminders: true });
+    await settle(fixture);
+    // ...then the booking save answers, from before the email save landed.
+    finish['booking_updates']!({ booking_updates: false, email_updates: true, reminders: true });
+    await settle(fixture);
+    expect(sw('booking_updates').checked).toBe(false);
+    expect(sw('email_updates').checked).toBe(false);
+    expect(sw('reminders').checked).toBe(true);
+  });
+
+  it('while the profile is still loading shows no Add email prompt and a disabled Email updates switch (AUDIT-5d)', async () => {
+    store.profile.set(null);
+    const { fixture, root, sw } = await render();
+    const hasAddEmail = () =>
+      Array.from(root.querySelectorAll('button')).some((b) => b.textContent?.includes('Add email'));
+    expect(hasAddEmail()).toBe(false);
+    expect(sw('email_updates').disabled).toBe(true);
+    expect(sw('email_updates').closest('.pref-row')?.textContent).toContain('Loading your details…');
+    expect(sw('booking_updates').disabled).toBe(false);
+
+    store.profile.set({ id: 'owner-a', email: 'me@example.test' });
+    fixture.detectChanges();
+    expect(sw('email_updates').disabled).toBe(false);
+    expect(sw('email_updates').closest('.pref-row')?.textContent).not.toContain('Loading your details…');
+    expect(hasAddEmail()).toBe(false);
+
+    store.profile.set({ id: 'owner-a' });
+    fixture.detectChanges();
+    expect(hasAddEmail()).toBe(true);
+    expect(sw('email_updates').disabled).toBe(true);
   });
 });

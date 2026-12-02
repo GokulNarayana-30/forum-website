@@ -54,6 +54,20 @@ describe('Home banner strip', () => {
     expect(cards[1].querySelector('a')?.getAttribute('href')).toBe('/tests/pkg-1');
   });
 
+  it('the reports banner says My reports and opens /reports (AUDIT-12)', () => {
+    banners.set([
+      make({
+        id: 'ban-reports',
+        headline: 'Your reports in one place',
+        cta_label: 'My reports',
+        target_kind: 'reports_list',
+      }),
+    ]);
+    const link = render().querySelector('article a');
+    expect(link?.textContent?.trim()).toBe('My reports');
+    expect(link?.getAttribute('href')).toBe('/reports');
+  });
+
   it('shows the website picture quietly: decorative, lazy, no referrer', () => {
     banners.set([make()]);
     const image = render().querySelector('img') as HTMLImageElement;

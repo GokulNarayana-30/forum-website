@@ -198,6 +198,19 @@ describe('Customer website booking boundaries', () => {
     expect(await store.next()).toBe(true);
     expect(store.step()).toBe(CHECKOUT_STEP.review);
   });
+  it('a Continue at the time step that ends signed out says why (AUDIT-6b)', async () => {
+    liveCheckout();
+    store.preparationRead.set(true);
+    store.snapshot.set({ preparation: { fasting_required: false, instructions: [] } } as never);
+    store.step.set(CHECKOUT_STEP.slot);
+    api.request.mockImplementation(async () => {
+      api.signedIn.set(false);
+      return { cart: { id: 'cart-a', lines: store.lines() }, people: [], quote: store.quote() };
+    });
+    expect(await store.next()).toBe(false);
+    expect(store.step()).toBe(CHECKOUT_STEP.slot);
+    expect(store.error()).toBe('Please sign in again to continue.');
+  });
   it('a fasting booking still needs the fasting note acknowledged before it continues', async () => {
     liveCheckout();
     store.preparationRead.set(false);
@@ -867,6 +880,27 @@ describe('Customer website booking boundaries', () => {
       await expect(store.setNotificationPreference('reminders', true)).rejects.toMatchObject({
         code: 'sign_in',
       });
+    });
+    it('a request started before the profile loaded resolves once the profile arrives (AUDIT-5b)', async () => {
+      liveCheckout();
+      store.profile.set(null);
+      api.request.mockImplementationOnce(async () => {
+        store.profile.set({ id: 'owner-a', name: 'Test', relation: 'self' });
+        return server;
+      });
+      expect(await store.notificationPreferences()).toEqual({
+        booking_updates: true,
+        email_updates: false,
+        reminders: false,
+      });
+    });
+    it('a real account switch (owner A to owner B) is still refused with sign_in', async () => {
+      liveCheckout();
+      api.request.mockImplementationOnce(async () => {
+        store.profile.set({ id: 'owner-b', name: 'Other', relation: 'self' });
+        return server;
+      });
+      await expect(store.notificationPreferences()).rejects.toMatchObject({ code: 'sign_in' });
     });
     it('in preview reads all on and saves nothing, with no request', async () => {
       expect(await store.notificationPreferences()).toEqual({

@@ -76,6 +76,38 @@ describe('Website network boundaries', () => {
       message: 'Please check email and try again.',
     });
   });
+  it('POST /orders 422 names the fields: the body is read once (AUDIT-11)', async () => {
+    live();
+    fakeFetch.mockResolvedValue(
+      new Response(JSON.stringify({ details: { fields: [{ path: 'slot_id' }] } }), {
+        status: 422,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    await expect(
+      api.request('/orders', 'POST', { slot_id: 'x' }, 'key-1', false),
+    ).rejects.toMatchObject({
+      code: 'validation_error',
+      fields: ['slot_id'],
+      message: 'Please check slot id and try again.',
+    });
+  });
+  it('POST /orders 422 on payment_choice and a PayU attempt 422 on email keep their own messages', async () => {
+    live();
+    const unprocessable = (path: string) =>
+      new Response(JSON.stringify({ details: { fields: [{ path }] } }), {
+        status: 422,
+        headers: { 'content-type': 'application/json' },
+      });
+    fakeFetch.mockResolvedValueOnce(unprocessable('payment_choice'));
+    await expect(
+      api.request('/orders', 'POST', {}, 'key-2', false),
+    ).rejects.toMatchObject({ code: 'payment_choice_unavailable' });
+    fakeFetch.mockResolvedValueOnce(unprocessable('email'));
+    await expect(
+      api.request('/orders/1a2b3c4d-0000-4000-8000-000000000000/payu/attempts', 'POST', {}, 'key-3', false),
+    ).rejects.toMatchObject({ code: 'payu_email_required' });
+  });
   it('a 422 without a field list has no field paths', async () => {
     live();
     fakeFetch.mockResolvedValue({ ok: false, status: 422, json: async () => ({}) });

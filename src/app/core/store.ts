@@ -759,7 +759,10 @@ export class WebsiteStore {
           askEmail = await this.needsEmailStep();
         });
         if (!ok) return false;
-        if (!this.signedIn()) return false;
+        if (!this.signedIn()) {
+          this.error.set('Please sign in again to continue.');
+          return false;
+        }
       }
     }
     this.error.set('');
@@ -1418,7 +1421,10 @@ export class WebsiteStore {
     if (!this.signedIn()) throw signedOut();
     const owner = this.profile()?.id ?? null;
     const answer = await send();
-    if (!this.signedIn() || (this.profile()?.id ?? null) !== owner) throw signedOut();
+    // A profile that only finished loading meanwhile (null, then an id) is the same account; only
+    // two different known ids are an account switch (AUDIT-5b).
+    const now = this.profile()?.id ?? null;
+    if (!this.signedIn() || (owner !== null && now !== null && owner !== now)) throw signedOut();
     const preferences = readNotificationPreferences(answer);
     if (!preferences) throw new WebsiteError('response');
     return preferences;
