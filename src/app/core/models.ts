@@ -213,6 +213,15 @@ export function instant(value?: string): string {
 export function itemPrice(item: Item): number {
   return item.offer_price_paise ?? item.mrp_paise;
 }
+/**
+ * The meta description of a test or package page: its catalogue description, or a factual
+ * booking sentence with its name and price when the catalogue has none (never diagnosis wording).
+ */
+export function detailMetaDescription(d: Detail): string {
+  const description = typeof d.description === 'string' ? d.description.trim() : '';
+  if (description) return description;
+  return `Book ${d.item.name} with home sample collection from Forum Labs, Forum Hospital. Price ${money(itemPrice(d.item))}.`;
+}
 export function image(id: string): string {
   return `assets/${id}.webp`;
 }
@@ -433,7 +442,12 @@ const IST = 'Asia/Kolkata';
 
 /** The IST calendar day (YYYY-MM-DD) of an instant. */
 export function istDayKey(ms: number): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: IST, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: IST,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(ms);
 }
 
 /** "Today" / "Tomorrow" / "Tue" with "24 Nov", for a server day key. */
@@ -441,7 +455,11 @@ export function slotDayLabel(dayKey: string, todayKey: string): { title: string;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dayKey)) return { title: dayKey, date: '' };
   const noon = Date.parse(`${dayKey}T12:00:00+05:30`);
   const tomorrowKey = istDayKey(Date.parse(`${todayKey}T12:00:00+05:30`) + 86_400_000);
-  const date = new Intl.DateTimeFormat('en-IN', { timeZone: IST, day: 'numeric', month: 'short' }).format(noon);
+  const date = new Intl.DateTimeFormat('en-IN', {
+    timeZone: IST,
+    day: 'numeric',
+    month: 'short',
+  }).format(noon);
   const title =
     dayKey === todayKey
       ? 'Today'
@@ -460,7 +478,11 @@ function istClock(iso: string): { text: string; period: 'am' | 'pm' } {
   }).formatToParts(Date.parse(iso));
   const hour = parts.find((p) => p.type === 'hour')?.value ?? '';
   const minute = parts.find((p) => p.type === 'minute')?.value ?? '00';
-  const period = (parts.find((p) => p.type === 'dayPeriod')?.value ?? '').toLowerCase().startsWith('p') ? 'pm' : 'am';
+  const period = (parts.find((p) => p.type === 'dayPeriod')?.value ?? '')
+    .toLowerCase()
+    .startsWith('p')
+    ? 'pm'
+    : 'am';
   return { text: `${hour}:${minute}`, period };
 }
 
@@ -478,7 +500,11 @@ export type SlotPeriod = 'Morning' | 'Afternoon' | 'Evening';
 /** Morning before 12:00, afternoon before 16:00, evening after (IST start time). Empty periods are left out. */
 export function groupSlotsByPeriod(slots: Slot[]): { period: SlotPeriod; slots: Slot[] }[] {
   const hourOf = (iso: string) =>
-    Number(new Intl.DateTimeFormat('en-GB', { timeZone: IST, hour: '2-digit', hour12: false }).format(Date.parse(iso)));
+    Number(
+      new Intl.DateTimeFormat('en-GB', { timeZone: IST, hour: '2-digit', hour12: false }).format(
+        Date.parse(iso),
+      ),
+    );
   const groups: Record<SlotPeriod, Slot[]> = { Morning: [], Afternoon: [], Evening: [] };
   for (const slot of slots) {
     const hour = hourOf(slot.starts_at);

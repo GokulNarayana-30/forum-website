@@ -10,12 +10,36 @@ npm ci --ignore-scripts
 npm start -- --host 127.0.0.1 --port 4300 --no-hmr
 ```
 
-Open http://127.0.0.1:4300. Checks:
+Open http://127.0.0.1:4300. Checks, in the order the publish workflow (`.github/workflows/pages.yml`) runs them:
 
 ```sh
-npm run build
 npm test -- --watch=false
+npx ng build --base-href /
+node scripts/prepare-pages.mjs dist/web/browser /
 ```
+
+The build reads the live catalogue (see Publishing below), so it needs the internet and takes a few minutes.
+
+## Publishing (forumlabs.in)
+
+The site is published as static files on GitHub Pages at forumlabs.in. So that search engines can index the test pages, the build **prerenders the public pages from the live catalogue** at build time (audit I4):
+
+- `/`, `/tests`, every `/tests/<id>` (tests and packages alike; there is no `/packages` route, packages are `/tests/<id>` with ids starting `p-`), `/help`, `/privacy`, `/terms` and `/delete-account`.
+- The catalogue is read from the API in `src/app/core/public-config.ts` with public GET requests only (`/catalog/items`, `/catalog/categories`, `/catalog/items/<id>`), with no sign-in and no key.
+
+The build **stops** (non-zero exit, a message starting `[forum-website prerender]` or `[prepare-pages]`) instead of publishing a broken site when the catalogue cannot be read, answers an error or HTTP 429, is empty, has an id that cannot be a page address or a duplicate id, when `public-config.ts` is not in live mode, or when a test page shows the unavailable state or the generic title, or the tests page links a test with no page.
+
+The API allows 120 requests a minute per address. Prerendering keeps the item list once per render worker and paces the per-test requests to at most 100 a minute across all workers, so prerendering about 280 pages adds about 3 minutes to the build. A machine with more than 17 cores is refused up front: build with `NG_BUILD_MAX_WORKERS=8` (or lower). After a 429 the API blocks the address for a minute: wait a minute, then build again (or with `NG_BUILD_MAX_WORKERS=2`). `ng serve` reads the catalogue fresh and unpaced.
+
+`scripts/prepare-pages.mjs` (helpers in `scripts/pages-lib.mjs`) then makes the build ready for GitHub Pages:
+
+- writes `<page>.html` next to every prerendered `<page>/index.html` (for example `tests/tst-hba1c.html`), because GitHub Pages serves `/<page>` from `<page>.html` with 200 but redirects `/<page>` to `/<page>/`;
+- writes a `<route>.html` client shell, marked `noindex`, for each private page (cart, sign-in, auth/callback, checkout, payment-status, confirmation, bookings, reports, account, chat), so a direct load or reload answers 200 and the page renders in the browser; these are never prerendered;
+- adds a canonical link to every prerendered page;
+- generates `sitemap.xml` from the prerendered pages that may be indexed (there is no hand-written sitemap any more), and checks that `robots.txt` points to it;
+- copies the client shell to `404.html`, which answers any other address with HTTP 404.
+
+A test added in the admin gets its page and sitemap entry at the **next publish**. Until then its direct link shows the client shell with HTTP 404 (the page itself still opens in the browser). Prices and names on the prerendered pages are those of the last publish; the browser reads the live catalogue again when the page opens, and the server prices the cart.
 
 ## Customer journey
 

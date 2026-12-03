@@ -40,6 +40,7 @@ import {
 import { WebsiteClock } from './clock';
 import { isValidEmail } from './email';
 import { previewCatalog } from './preview-catalog';
+import { SERVER_CATALOG } from './server-catalog';
 
 interface Outcome {
   kind: string;
@@ -98,6 +99,8 @@ export class WebsiteStore {
   private readonly clock = inject(WebsiteClock);
   private readonly browser = isPlatformBrowser(inject(PLATFORM_ID));
   private readonly document = inject(DOCUMENT);
+  /** The build-time catalogue reader (server render only); null in the browser and in specs. */
+  private readonly serverCatalog = inject(SERVER_CATALOG, { optional: true });
   readonly ready = signal(false);
   readonly busy = signal(false);
   readonly error = signal('');
@@ -263,10 +266,12 @@ export class WebsiteStore {
       }
       this.items.set([]);
       this.categories.set([]);
-      const [items, categories] = await Promise.all([
-        this.api.request<Item[]>('/catalog/items', 'GET', undefined, undefined, false),
-        this.api.request<Category[]>('/catalog/categories', 'GET', undefined, undefined, false),
-      ]);
+      const [items, categories] = this.serverCatalog
+        ? await Promise.all([this.serverCatalog.items(), this.serverCatalog.categories()])
+        : await Promise.all([
+            this.api.request<Item[]>('/catalog/items', 'GET', undefined, undefined, false),
+            this.api.request<Category[]>('/catalog/categories', 'GET', undefined, undefined, false),
+          ]);
       if (
         !Array.isArray(items) ||
         !items.every(
@@ -322,7 +327,8 @@ export class WebsiteStore {
   }
   /** Banners are decoration: a failure here never blocks the catalogue or shows an error. */
   async loadBanners(): Promise<void> {
-    if (this.preview()) return;
+    // The server render never shows banners (this call is not awaited): skip the request there.
+    if (this.preview() || this.serverCatalog) return;
     try {
       const home = await this.api.request<{ banners?: unknown }>(
         '/home',
@@ -357,6 +363,7 @@ export class WebsiteStore {
     );
   }
   async detail(id: string): Promise<Detail> {
+    if (!this.preview() && this.serverCatalog) return this.serverCatalog.detail(id);
     if (!this.preview())
       return this.api.request<Detail>(
         '/catalog/items/' + encodeURIComponent(id),

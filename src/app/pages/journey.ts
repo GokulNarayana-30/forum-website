@@ -20,6 +20,7 @@ import {
   Detail,
   Item,
   Order,
+  detailMetaDescription,
   image,
   itemImage,
   instant,
@@ -42,6 +43,9 @@ import { CheckoutEmailStep } from './checkout-email-step';
 import { LegalDocument } from './legal-document';
 import { PRIVACY_POLICY, TERMS_OF_USE } from './legal-text';
 import { ReportsList } from './reports-list';
+
+/** The views search engines may index: the public catalogue and the public static pages. */
+const INDEXABLE_VIEWS = ['tests', 'detail', 'help', 'privacy', 'terms', 'delete-account'];
 @Component({
   selector: 'forum-journey',
   imports: [
@@ -184,10 +188,7 @@ export class Journey {
       if (d['detail']) {
         this.detail.set(d['detail']);
         this.title.setTitle(d['detail'].item.name + ' | Forum Labs');
-        this.meta.updateTag({
-          name: 'description',
-          content: d['detail'].description ?? d['detail'].item.name,
-        });
+        this.meta.updateTag({ name: 'description', content: detailMetaDescription(d['detail']) });
       } else if (d['view'] !== 'detail') {
         this.detail.set(null);
       }
@@ -209,9 +210,12 @@ export class Journey {
     });
     effect(() => {
       const view = this.view();
+      // help, privacy, terms and delete-account are public and prerendered, and the owner's
+      // hand-written sitemap (f6e99c7c) already submitted them; the generated sitemap lists only
+      // indexable pages. Every private or per-visitor page stays noindex.
       this.meta.updateTag({
         name: 'robots',
-        content: ['tests', 'detail'].includes(view) ? 'index,follow' : 'noindex,nofollow',
+        content: INDEXABLE_VIEWS.includes(view) ? 'index,follow' : 'noindex,nofollow',
       });
     });
     // Open the fasting popup once on the time step of a fasting booking, until it is read.
@@ -246,7 +250,7 @@ export class Journey {
       if (seq === this.detailSequence) {
         this.detail.set(d);
         this.title.setTitle(d.item.name + ' | Forum Labs');
-        this.meta.updateTag({ name: 'description', content: d.description ?? d.item.name });
+        this.meta.updateTag({ name: 'description', content: detailMetaDescription(d) });
       }
     } catch {
       this.store.error.set('This test could not be loaded. Please try again.');
