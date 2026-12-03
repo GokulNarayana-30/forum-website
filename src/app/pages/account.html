@@ -150,7 +150,9 @@
                           ? 'profile-email-hint profile-email-error'
                           : 'profile-email-hint'
                       "
-                    /><small id="profile-email-hint">You can leave this empty.</small>
+                    /><small id="profile-email-hint"
+                      >You can leave this empty. We send a code to confirm a new email.</small
+                    >
                     @if (emailError()) {
                       <small class="field-error" id="profile-email-error" role="alert">{{
                         emailError()
@@ -356,8 +358,46 @@
                 </div>
                 <div class="full-row">
                   <dt>Email address</dt>
-                  <dd>{{ store.profile()?.email || 'Not added' }}</dd>
+                  <dd>
+                    {{ savedEmail() || 'Not added' }}
+                    @if (emailVerified()) {
+                      <span class="badge verified">Verified</span>
+                    } @else if (savedEmail() && !savedEmailPanel() && !store.preview()) {
+                      <button
+                        type="button"
+                        class="link-button"
+                        [disabled]="store.busy()"
+                        (click)="startEmailVerification()"
+                      >
+                        Verify with a code
+                      </button>
+                    }
+                  </dd>
+                  @if (emailCodeError()) {
+                    <p class="inline-error" role="alert">{{ emailCodeError() }}</p>
+                  }
+                  @if (savedEmailPanel()) {
+                    <div class="verify-email">
+                      <forum-email-verify-panel
+                        (verified)="emailConfirmed()"
+                        (changeAddress)="changeEmailAddress()"
+                      />
+                    </div>
+                  }
                 </div>
+                @if (newPendingEmail(); as pending) {
+                  <div class="full-row">
+                    <dt>New email waiting for a code</dt>
+                    <dd>{{ pending }}</dd>
+                    <div class="verify-email">
+                      <forum-email-verify-panel
+                        [showCancel]="true"
+                        (verified)="emailConfirmed()"
+                        (changeAddress)="changeEmailAddress()"
+                      />
+                    </div>
+                  </div>
+                }
               </dl>
               <div class="care-note">
                 <span aria-hidden="true">♡</span>

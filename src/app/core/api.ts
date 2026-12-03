@@ -65,6 +65,41 @@ export function safeSignInReturn(next: string | null | undefined): SafeSignInRet
 export const ACCOUNT_UNAVAILABLE_MESSAGE =
   'This account is not available. Please contact Forum Labs support.';
 /** True for the API's 403 answers that mean the account can no longer be used. */
+/** The parts of an API error body the website reads. */
+interface ErrorBody {
+  code?: unknown;
+  details?: { fields?: { path?: unknown }[] };
+}
+/** The website's own sentence for each answer of the email code routes (quick 261203-mv8). */
+const EMAIL_CODE_MESSAGES: Record<string, string> = {
+  email_code_incorrect:
+    'That code is not right. Check the latest email from Forum Labs and try again.',
+  email_code_expired: 'This code has expired. Send a new code.',
+  email_code_locked: 'Too many wrong tries. Send a new code.',
+  email_not_pending: 'There is no email waiting for a code.',
+  rate_limited: 'Please wait a moment before asking for another code.',
+  service_unavailable: 'We could not send a code right now. Try again in a few minutes.',
+};
+function emailCodeError(status: number, body: ErrorBody | null): WebsiteError {
+  const fields = [
+    ...new Set(
+      (Array.isArray(body?.details?.fields) ? body.details.fields : [])
+        .map((f) => (typeof f?.path === 'string' ? f.path : ''))
+        .filter(Boolean),
+    ),
+  ];
+  const code = typeof body?.code === 'string' ? body.code : '';
+  if (Object.hasOwn(EMAIL_CODE_MESSAGES, code))
+    return new WebsiteError(code, EMAIL_CODE_MESSAGES[code], fields);
+  if (status === 422 && fields.length > 0)
+    return new WebsiteError('validation_error', 'Enter the 6-digit code.', fields);
+  return new WebsiteError(
+    `http_${status}`,
+    status === 429
+      ? 'Too many requests. Please wait before trying again.'
+      : 'The request was not accepted. Check your details or try again.',
+  );
+}
 export function isAccountUnavailable(error: unknown): boolean {
   return (
     error instanceof WebsiteError &&
@@ -169,11 +204,7 @@ export class WebsiteApi {
     }
     // A response body can be read only once: a 422 is parsed here and reused below (AUDIT-11).
     const unprocessable =
-      r.status === 422
-        ? ((await r.json().catch(() => null)) as {
-            details?: { fields?: { path?: unknown }[] };
-          } | null)
-        : null;
+      r.status === 422 ? ((await r.json().catch(() => null)) as ErrorBody | null) : null;
     if (
       r.status === 422 &&
       method === 'POST' &&
@@ -194,6 +225,13 @@ export class WebsiteApi {
           );
         }
       }
+    }
+    if (!r.ok && path.startsWith('/me/email/')) {
+      // The email code routes answer with their own codes; the website shows its own sentences,
+      // never the server text (quick 261203-mv8).
+      const body =
+        r.status === 422 ? unprocessable : ((await r.json().catch(() => null)) as ErrorBody | null);
+      throw emailCodeError(r.status, body);
     }
     if (!r.ok) {
       if (r.status === 422) {

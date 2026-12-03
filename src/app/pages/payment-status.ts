@@ -25,6 +25,7 @@ import {
   refundProgressText,
 } from '../core/models';
 import { WebsiteStore } from '../core/store';
+import { EmailVerifyPanel } from './email-verify-panel';
 
 const MAX_CHECKS = 8;
 /** While the server confirms PayU's reply with its own check: up to two minutes. */
@@ -39,13 +40,15 @@ const POLL_MS = 3000;
  */
 export function appReturnLink(orderId: string | null, fallback = true): string {
   const query = orderId ? `?order=${orderId}` : '';
-  const web = fallback ? `S.browser_fallback_url=${encodeURIComponent('https://forumlabs.in/bookings')};` : '';
+  const web = fallback
+    ? `S.browser_fallback_url=${encodeURIComponent('https://forumlabs.in/bookings')};`
+    : '';
   return `intent://app/payment-return${query}#Intent;scheme=forumlabs;package=com.forumhospital.forum_labs;${web}end`;
 }
 
 @Component({
   selector: 'forum-payment-status',
-  imports: [RouterLink, FormsModule],
+  imports: [RouterLink, FormsModule, EmailVerifyPanel],
   template: `
     @if (forApp()) {
       <!-- A payment started in the app ends here (owner, 2026-11-22): hand back to the app, never ask to sign in. -->
@@ -63,85 +66,87 @@ export function appReturnLink(orderId: string | null, fallback = true): string {
         <p class="pay-note">If the app does not open, close this page to go back to it.</p>
       </section>
     } @else {
-    <section
-      class="pay-card"
-      [class.embedded]="embedded()"
-      aria-label="Payment status"
-      aria-live="polite"
-    >
-      @if (!embedded()) {
-        <div class="pay-icon" [class]="'pay-icon ' + tone()" aria-hidden="true">
-          @switch (tone()) {
-            @case ('processing') {
-              <span class="processing-spinner"></span>
+      <section
+        class="pay-card"
+        [class.embedded]="embedded()"
+        aria-label="Payment status"
+        aria-live="polite"
+      >
+        @if (!embedded()) {
+          <div class="pay-icon" [class]="'pay-icon ' + tone()" aria-hidden="true">
+            @switch (tone()) {
+              @case ('processing') {
+                <span class="processing-spinner"></span>
+              }
+              @case ('success') {
+                <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+              }
+              @case ('warning') {
+                <svg viewBox="0 0 24 24"><path d="M12 7v6M12 16.5v.5" /></svg>
+              }
+              @default {
+                <svg viewBox="0 0 24 24"><path d="M12 8v5M12 16.5v.5" /></svg>
+              }
             }
-            @case ('success') {
-              <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
-            }
-            @case ('warning') {
-              <svg viewBox="0 0 24 24"><path d="M12 7v6M12 16.5v.5" /></svg>
-            }
-            @default {
-              <svg viewBox="0 0 24 24"><path d="M12 8v5M12 16.5v.5" /></svg>
-            }
+          </div>
+        } @else if (tone() === 'processing') {
+          <span class="processing-spinner small" aria-hidden="true"></span>
+        }
+        <h2>{{ heading() }}</h2>
+        @if (store.ready() && store.preview()) {
+          <p class="pay-lead">Online payment is available for live bookings.</p>
+        } @else if (store.ready() && !store.signedIn()) {
+          <p class="pay-lead">Sign in to check your booking and payment.</p>
+          <div class="pay-actions">
+            <a class="button" routerLink="/sign-in" [queryParams]="{ next: '/bookings' }"
+              >Sign in</a
+            >
+          </div>
+        } @else if (!activeId()) {
+          <p class="pay-lead">Open the booking from My bookings to check its payment.</p>
+          <div class="pay-actions">
+            <a class="button" routerLink="/bookings">View my bookings</a>
+          </div>
+        } @else if (store.ready() && store.signedIn()) {
+          @if (lead()) {
+            <p class="pay-lead" [class.processing]="processing()">{{ lead() }}</p>
           }
-        </div>
-      } @else if (tone() === 'processing') {
-        <span class="processing-spinner small" aria-hidden="true"></span>
-      }
-      <h2>{{ heading() }}</h2>
-      @if (store.ready() && store.preview()) {
-        <p class="pay-lead">Online payment is available for live bookings.</p>
-      } @else if (store.ready() && !store.signedIn()) {
-        <p class="pay-lead">Sign in to check your booking and payment.</p>
-        <div class="pay-actions">
-          <a class="button" routerLink="/sign-in" [queryParams]="{ next: '/bookings' }">Sign in</a>
-        </div>
-      } @else if (!activeId()) {
-        <p class="pay-lead">Open the booking from My bookings to check its payment.</p>
-        <div class="pay-actions">
-          <a class="button" routerLink="/bookings">View my bookings</a>
-        </div>
-      } @else if (store.ready() && store.signedIn()) {
-        @if (lead()) {
-          <p class="pay-lead" [class.processing]="processing()">{{ lead() }}</p>
-        }
-        @if (message()) {
-          <p class="pay-note" role="status">{{ message() }}</p>
-        }
-        @if (booking(); as order) {
-          <dl class="pay-details">
-            <div>
-              <dt>Booking</dt>
-              <dd>{{ order.booking_ref }}</dd>
-            </div>
-            <div>
-              <dt>{{ status()?.payment_state === 'paid' ? 'Amount paid' : 'Amount' }}</dt>
-              <dd>{{ money(order.total_paise) }}</dd>
-            </div>
-            @if (order.slot_starts_at) {
+          @if (message()) {
+            <p class="pay-note" role="status">{{ message() }}</p>
+          }
+          @if (booking(); as order) {
+            <dl class="pay-details">
               <div>
-                <dt>Collection</dt>
-                <dd>{{ collectionTime(order) }}</dd>
+                <dt>Booking</dt>
+                <dd>{{ order.booking_ref }}</dd>
               </div>
-            }
-            @if (order.lines?.length) {
               <div>
-                <dt>Tests</dt>
-                <dd>{{ testNames(order) }}</dd>
+                <dt>{{ status()?.payment_state === 'paid' ? 'Amount paid' : 'Amount' }}</dt>
+                <dd>{{ money(order.total_paise) }}</dd>
               </div>
-            }
-            @if (order.patients.length) {
-              <div>
-                <dt>For</dt>
-                <dd>{{ patientNames(order) }}</dd>
-              </div>
-            }
-          </dl>
-        }
-        <!-- Only when the server has no fallback email and asks for one (it sends a Forum address otherwise). -->
-        @if (feedback() === 'email_required') {
-          <label class="pay-email" for="payu-email-{{ activeId() }}"
+              @if (order.slot_starts_at) {
+                <div>
+                  <dt>Collection</dt>
+                  <dd>{{ collectionTime(order) }}</dd>
+                </div>
+              }
+              @if (order.lines?.length) {
+                <div>
+                  <dt>Tests</dt>
+                  <dd>{{ testNames(order) }}</dd>
+                </div>
+              }
+              @if (order.patients.length) {
+                <div>
+                  <dt>For</dt>
+                  <dd>{{ patientNames(order) }}</dd>
+                </div>
+              }
+            </dl>
+          }
+          <!-- Only when the server has no fallback email and asks for one (it sends a Forum address otherwise). -->
+          @if (feedback() === 'email_required') {
+            <label class="pay-email" for="payu-email-{{ activeId() }}"
               >Email
               <input
                 id="payu-email-{{ activeId() }}"
@@ -152,54 +157,67 @@ export function appReturnLink(orderId: string | null, fallback = true): string {
                 [required]="feedback() === 'email_required'"
                 [disabled]="acting()"
             /></label>
+          }
+          <!-- A typed email waits for its code: PayU gets only a verified email (quick 261203-mv8). -->
+          @if (feedback() === 'email_verify') {
+            <div class="pay-email">
+              <forum-email-verify-panel (verified)="retry(true)" (changeAddress)="changeEmail()" />
+            </div>
+          }
+          <div class="pay-actions">
+            @if (
+              (status()?.can_retry || feedback() === 'email_required') &&
+              feedback() !== 'email_verify'
+            ) {
+              <button
+                class="button"
+                type="button"
+                [disabled]="acting() || (feedback() === 'email_required' && !email().trim())"
+                (click)="retry()"
+              >
+                {{
+                  status()?.payment_state === 'awaiting_payment'
+                    ? 'Pay online'
+                    : 'Try payment again'
+                }}
+              </button>
+            }
+            @if (status()?.can_switch && !processing()) {
+              <button
+                class="button outline"
+                type="button"
+                [disabled]="acting()"
+                (click)="switchToCollection()"
+              >
+                Pay at collection
+              </button>
+            }
+            @if (rebook()) {
+              <a class="button" routerLink="/tests">Book again</a>
+            }
+            @if (
+              status()?.payment_state === 'paid' || status()?.payment_state === 'pay_at_collection'
+            ) {
+              @if (!embedded()) {
+                <a class="button" routerLink="/bookings">View my bookings</a>
+                <a class="button outline" routerLink="/tests">Book another test</a>
+              }
+            } @else {
+              <button
+                class="button outline"
+                type="button"
+                [disabled]="acting() || checkingNow()"
+                (click)="refresh()"
+              >
+                {{ checkingNow() ? 'Checking…' : 'Check status' }}
+              </button>
+              @if (!embedded()) {
+                <a class="text-link" routerLink="/bookings">My bookings</a>
+              }
+            }
+          </div>
         }
-        <div class="pay-actions">
-          @if (status()?.can_retry || feedback() === 'email_required') {
-            <button
-              class="button"
-              type="button"
-              [disabled]="acting() || (feedback() === 'email_required' && !email().trim())"
-              (click)="retry()"
-            >
-              {{
-                status()?.payment_state === 'awaiting_payment' ? 'Pay online' : 'Try payment again'
-              }}
-            </button>
-          }
-          @if (status()?.can_switch && !processing()) {
-            <button
-              class="button outline"
-              type="button"
-              [disabled]="acting()"
-              (click)="switchToCollection()"
-            >
-              Pay at collection
-            </button>
-          }
-          @if (rebook()) {
-            <a class="button" routerLink="/tests">Book again</a>
-          }
-          @if (status()?.payment_state === 'paid' || status()?.payment_state === 'pay_at_collection') {
-            @if (!embedded()) {
-              <a class="button" routerLink="/bookings">View my bookings</a>
-              <a class="button outline" routerLink="/tests">Book another test</a>
-            }
-          } @else {
-            <button
-              class="button outline"
-              type="button"
-              [disabled]="acting() || checkingNow()"
-              (click)="refresh()"
-            >
-              {{ checkingNow() ? 'Checking…' : 'Check status' }}
-            </button>
-            @if (!embedded()) {
-              <a class="text-link" routerLink="/bookings">My bookings</a>
-            }
-          }
-        </div>
-      }
-    </section>
+      </section>
     }
   `,
   styles: `
@@ -370,6 +388,7 @@ export class PaymentStatus {
   );
   protected readonly status = signal<PaymentStatusView | null>(null);
   protected readonly feedback = signal<PayuLaunch | null>(null);
+  private readonly ownerId = computed(() => this.store.profile()?.id);
   protected readonly email = signal('');
   protected readonly message = signal('');
   protected readonly rebook = signal(false);
@@ -423,10 +442,20 @@ export class PaymentStatus {
   });
   protected collectionTime(order: Order): string {
     const range = order.slot_ends_at
-      ? slotTimeRange({ id: '', starts_at: order.slot_starts_at!, ends_at: order.slot_ends_at, capacity_left: 0, best_for_fasting: false })
+      ? slotTimeRange({
+          id: '',
+          starts_at: order.slot_starts_at!,
+          ends_at: order.slot_ends_at,
+          capacity_left: 0,
+          best_for_fasting: false,
+        })
       : '';
-    const day = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short' })
-      .format(Date.parse(order.slot_starts_at!));
+    const day = new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+    }).format(Date.parse(order.slot_starts_at!));
     return range ? `${day}, ${range}` : instant(order.slot_starts_at);
   }
   protected testNames(order: Order): string {
@@ -442,7 +471,10 @@ export class PaymentStatus {
   /** Before the first answer, and while the server checks PayU's reply. */
   protected readonly processing = computed(() => {
     const state = this.status()?.payment_state;
-    return state === 'checking' || (!this.status() && !!this.activeId() && this.store.signedIn() && !this.store.preview());
+    return (
+      state === 'checking' ||
+      (!this.status() && !!this.activeId() && this.store.signedIn() && !this.store.preview())
+    );
   });
   protected readonly heading = computed(() => {
     switch (this.status()?.payment_state) {
@@ -484,7 +516,9 @@ export class PaymentStatus {
     inject(DestroyRef).onDestroy(() => this.stop());
     effect(() => {
       const id = this.activeId();
-      const owner = this.store.profile()?.id;
+      // Only a different account restarts the page: a saved profile for the same account (for
+      // example the PayU email waiting for its code) must keep the page state (quick 261203-mv8).
+      const owner = this.ownerId();
       const ready = this.store.ready() && this.store.signedIn() && !this.store.preview();
       untracked(() => {
         this.stop();
@@ -551,7 +585,9 @@ export class PaymentStatus {
               .join(' '),
           );
         }
-      } else if (count < (status.payment_state === 'checking' ? MAX_PROCESSING_CHECKS : MAX_CHECKS)) {
+      } else if (
+        count < (status.payment_state === 'checking' ? MAX_PROCESSING_CHECKS : MAX_CHECKS)
+      ) {
         this.timer = setTimeout(() => void this.read(id, owner, generation, count + 1), POLL_MS);
       }
     } catch {
@@ -593,9 +629,17 @@ export class PaymentStatus {
     }
   }
 
+  /** Change address on the code panel: back to the email field. */
+  protected changeEmail(): void {
+    if (this.acting()) return;
+    this.showFeedback('email_required');
+  }
+
   private showFeedback(kind: PayuLaunch): void {
     this.feedback.set(kind);
     if (kind === 'email_required') this.message.set('Enter your email to continue online payment.');
+    if (kind === 'email_verify')
+      this.message.set('Enter the code we sent to your email to continue online payment.');
     if (kind === 'failed')
       // The start itself failed (PayU did not answer or refused): no payment began.
       this.message.set(
@@ -641,7 +685,9 @@ export class PaymentStatus {
       !id ||
       !owner ||
       this.acting() ||
-      (!this.status()?.can_retry && this.feedback() !== 'email_required')
+      (!this.status()?.can_retry &&
+        this.feedback() !== 'email_required' &&
+        this.feedback() !== 'email_verify')
     )
       return;
     this.stop();

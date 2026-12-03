@@ -8,15 +8,31 @@ import { CHECKOUT_STEP, Config } from '../core/models';
 import { WebsiteStore } from '../core/store';
 import { CheckoutEmailStep } from './checkout-email-step';
 import { Journey } from './journey';
+import { By } from '@angular/platform-browser';
+import { EmailVerifyPanel } from './email-verify-panel';
 
 function fakeStore() {
   return {
     saveCheckoutEmail: vi.fn(),
     skipCheckoutEmail: vi.fn(),
+    finishCheckoutEmail: vi.fn(),
+    verifyEmail: vi.fn(),
+    resendEmailCode: vi.fn(),
+    cancelPendingEmail: vi.fn(),
     canEdit: signal(true),
     busy: signal(false),
+    preview: signal(false),
+    profile: signal<Record<string, unknown> | null>({ id: 'owner-a', email: null }),
   };
 }
+const PENDING = {
+  id: 'owner-a',
+  email: null,
+  email_verified: false,
+  pending_email: 'me@example.test',
+  pending_email_expires_at: '2099-12-03T10:15:00Z',
+  pending_email_resend_at: null,
+};
 
 function button(root: HTMLElement, text: string): HTMLButtonElement {
   const found = Array.from(root.querySelectorAll('button')).find(
@@ -138,6 +154,65 @@ describe('Checkout email step (quick 261201-nha)', () => {
     finish('saved');
     await settle(fixture);
     expect(answered).toHaveBeenCalledTimes(1);
+  });
+
+  describe('confirming the email with a code (quick 261203-mv8)', () => {
+    function panel(fixture: {
+      debugElement: { query(p: unknown): { componentInstance: unknown } | null };
+    }) {
+      return fixture.debugElement.query(By.directive(EmailVerifyPanel))?.componentInstance as
+        EmailVerifyPanel | undefined;
+    }
+    it('a saved email that waits for its code keeps the step open on the code panel', async () => {
+      store.saveCheckoutEmail.mockImplementation(async () => {
+        store.profile.set({ ...PENDING });
+        return 'pending';
+      });
+      const { fixture, root, input, answered } = await render();
+      await type(fixture, input, 'me@example.test');
+      button(root, 'Save & continue').click();
+      await settle(fixture);
+      expect(answered).not.toHaveBeenCalled();
+      expect(root.querySelector('forum-email-verify-panel')).not.toBeNull();
+      expect(root.querySelector('input[name="checkoutEmail"]')).toBeNull();
+      expect(root.textContent).toContain(
+        'Booking and report emails start once you confirm this email. You can also confirm it later in your account.',
+      );
+      expect(button(root, 'Skip for now')).toBeTruthy();
+      expect(button(root, '← Back')).toBeTruthy();
+    });
+    it('opens on the panel when the profile already has a pending address', async () => {
+      store.profile.set({ ...PENDING });
+      const { root } = await render();
+      expect(root.querySelector('forum-email-verify-panel')).not.toBeNull();
+      expect(root.textContent).toContain('We sent a 6-digit code to me@example.test.');
+    });
+    it('a confirmed code finishes the step and continues', async () => {
+      store.profile.set({ ...PENDING });
+      const { fixture, answered } = await render();
+      panel(fixture)!.verified.emit();
+      fixture.detectChanges();
+      expect(store.finishCheckoutEmail).toHaveBeenCalledTimes(1);
+      expect(answered).toHaveBeenCalledTimes(1);
+    });
+    it('Change address returns to the email field with the pending address', async () => {
+      store.profile.set({ ...PENDING });
+      const { fixture, root } = await render();
+      panel(fixture)!.changeAddress.emit();
+      await settle(fixture);
+      const input = root.querySelector('input[name="checkoutEmail"]') as HTMLInputElement;
+      expect(input).not.toBeNull();
+      expect(input.value).toBe('me@example.test');
+      expect(root.querySelector('forum-email-verify-panel')).toBeNull();
+    });
+    it('Skip for now skips the step', async () => {
+      store.profile.set({ ...PENDING });
+      const { fixture, root, answered } = await render();
+      button(root, 'Skip for now').click();
+      fixture.detectChanges();
+      expect(store.skipCheckoutEmail).toHaveBeenCalledTimes(1);
+      expect(answered).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('Back emits back', async () => {

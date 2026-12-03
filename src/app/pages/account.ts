@@ -5,6 +5,7 @@ import { EMAIL_MAX, isValidEmail } from '../core/email';
 import { Address } from '../core/models';
 import { WebsiteStore } from '../core/store';
 import { AddressPicker, PickedLocation } from './address-picker';
+import { EmailVerifyPanel, emailResendMessage } from './email-verify-panel';
 import { NotificationPreferences } from './notification-preferences';
 import { PhoneCode, displayMobile } from './phone-code';
 
@@ -18,7 +19,14 @@ const FIELD_NAMES: Record<string, string> = {
 };
 @Component({
   selector: 'forum-account',
-  imports: [FormsModule, RouterLink, AddressPicker, PhoneCode, NotificationPreferences],
+  imports: [
+    FormsModule,
+    RouterLink,
+    AddressPicker,
+    PhoneCode,
+    NotificationPreferences,
+    EmailVerifyPanel,
+  ],
   templateUrl: './account.html',
   styleUrl: './account.scss',
 })
@@ -28,6 +36,33 @@ export class Account {
   protected readonly editing = signal(false);
   /** The verify-by-code step under the mobile number is open. */
   protected readonly verifyingMobile = signal(false);
+  /** The code panel under a saved, not yet verified email is open (quick 261203-mv8). */
+  protected readonly verifyingEmail = signal(false);
+  /** Why the first code for a saved email could not be sent (never names the address). */
+  protected readonly emailCodeError = signal('');
+  /** The saved email, or null. */
+  protected readonly savedEmail = computed(() => this.store.profile()?.email?.trim() || null);
+  /** The address waiting for its code, or null. */
+  protected readonly pendingEmail = computed(
+    () => this.store.profile()?.pending_email?.trim() || null,
+  );
+  /** A pending address that differs from the saved one: a new email waiting for its code. */
+  protected readonly newPendingEmail = computed(() => {
+    const pending = this.pendingEmail();
+    return pending && pending.toLowerCase() !== this.savedEmail()?.toLowerCase() ? pending : null;
+  });
+  /** The code panel under the saved email: opened by Verify with a code, or a code already sent. */
+  protected readonly savedEmailPanel = computed(
+    () =>
+      !this.store.preview() &&
+      !!this.savedEmail() &&
+      !this.emailVerified() &&
+      !this.newPendingEmail() &&
+      (this.verifyingEmail() || !!this.pendingEmail()),
+  );
+  protected readonly emailVerified = computed(
+    () => !!this.savedEmail() && this.store.profile()?.email_verified === true,
+  );
   /** The saved address being changed, or null while a new one is added. */
   protected readonly editingAddressId = signal<string | null>(null);
   protected readonly saved = signal('');
@@ -88,6 +123,9 @@ export class Account {
         untracked(() => {
           this.section.set('profile');
           this.editing.set(false);
+          this.verifyingMobile.set(false);
+          this.verifyingEmail.set(false);
+          this.emailCodeError.set('');
           this.saved.set('');
           this.saveError.set('');
           this.emailError.set('');
@@ -110,6 +148,8 @@ export class Account {
   protected select(section: Section): void {
     this.section.set(section);
     this.editing.set(false);
+    this.verifyingEmail.set(false);
+    this.emailCodeError.set('');
     this.saved.set('');
     this.saveError.set('');
     this.emailError.set('');
@@ -122,14 +162,18 @@ export class Account {
     // Personal details open only once the profile has loaded: the save replaces every field, so a
     // form opened on an empty profile could wipe an email it never showed (AUDIT-4).
     if (this.section() === 'profile' && !profile) return;
-    this.emailAtOpen = profile?.email?.trim() ?? '';
+    // A pending address is what the customer last typed, so the field shows it (quick 261203-mv8).
+    const shownEmail = profile?.pending_email?.trim() || profile?.email?.trim() || '';
+    this.emailAtOpen = shownEmail;
     this.profileForm = {
       name: profile?.name ?? '',
       dob: profile?.date_of_birth ?? '',
       gender: profile?.gender ?? '',
       phone: profile?.phone ?? '',
-      email: profile?.email ?? '',
+      email: shownEmail,
     };
+    this.verifyingEmail.set(false);
+    this.emailCodeError.set('');
     this.familyForm = this.emptyFamily();
     this.addressForm = this.emptyAddress();
     this.editingAddressId.set(null);
@@ -140,8 +184,31 @@ export class Account {
   }
   /** Add email in Notifications: opens Personal details in Edit details, with the Email field. */
   protected openEmail(): void {
-    if (!this.store.profile() || !this.store.canEdit()) return;
+    const profile = this.store.profile();
+    if (!profile || !this.store.canEdit()) return;
     this.select('profile');
+    // An email that only needs its code is confirmed from Personal details, not retyped.
+    if (this.pendingEmail() || (this.savedEmail() && profile.email_verified !== true)) return;
+    this.edit();
+  }
+  /** Verify with a code on a saved email: sends the first code, then shows the code panel. */
+  protected async startEmailVerification(): Promise<void> {
+    if (this.store.preview() || this.store.busy()) return;
+    this.emailCodeError.set('');
+    this.saved.set('');
+    const result = await this.store.resendEmailCode();
+    this.emailCodeError.set(emailResendMessage(result));
+    this.verifyingEmail.set(true);
+  }
+  /** The code panel confirmed the email. */
+  protected emailConfirmed(): void {
+    this.verifyingEmail.set(false);
+    this.emailCodeError.set('');
+    this.saved.set('Your email is confirmed.');
+  }
+  /** Change address on the code panel: Edit details, with the Email field. */
+  protected changeEmailAddress(): void {
+    this.verifyingEmail.set(false);
     this.edit();
   }
   /** The Email field changed: its old message no longer applies. */
@@ -243,9 +310,14 @@ export class Account {
     if (this.store.error()) this.saveError.set(this.store.error());
     else if (this.store.signedIn()) {
       this.editing.set(false);
+      const after = this.store.profile();
       this.saved.set(
         section === 'profile'
-          ? 'Your details have been saved.'
+          ? after?.pending_email
+            ? after.pending_email_expires_at
+              ? 'Your details have been saved. Enter the code we sent to confirm your email.'
+              : 'Your details have been saved. Send a code to confirm your email.'
+            : 'Your details have been saved.'
           : section === 'family'
             ? 'Family member added.'
             : this.editingAddressId()

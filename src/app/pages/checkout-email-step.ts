@@ -2,58 +2,84 @@ import { Component, inject, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { EMAIL_MAX } from '../core/email';
 import { WebsiteStore } from '../core/store';
+import { EmailVerifyPanel } from './email-verify-panel';
 
 /**
  * The optional "Get booking and report updates by email?" step (quick 261201-nha), the website
  * twin of the app's checkout email screen. It is shown at Coupon & review, before the payment
  * choice, only for a signed-in customer whose profile has no email. Nothing is kept in the browser.
+ * A new address waits for its 6-digit code, so the step then shows the shared code panel
+ * (quick 261203-mv8).
  */
 @Component({
   selector: 'forum-checkout-email-step',
-  imports: [FormsModule],
+  imports: [FormsModule, EmailVerifyPanel],
   template: `
-    <p class="email-step-body">
-      We’ll save it in your Personal details. You can switch email updates off in Notifications in
-      your account.
-    </p>
-    <form (ngSubmit)="save()" novalidate>
-      <label class="email-step-field"
-        >Email
-        <input
-          name="checkoutEmail"
-          type="email"
-          inputmode="email"
-          autocomplete="email"
-          [attr.maxlength]="emailMax"
-          [(ngModel)]="email"
-          (ngModelChange)="error.set('')"
-          [disabled]="saving()"
-          [attr.aria-invalid]="error() ? 'true' : null"
-          [attr.aria-describedby]="error() ? 'checkout-email-error' : null"
-        />
-      </label>
-      @if (error()) {
-        <p class="inline-error" id="checkout-email-error" role="alert">{{ error() }}</p>
-      }
+    @if (mode() === 'verify') {
+      <p class="email-step-body">
+        Booking and report emails start once you confirm this email. You can also confirm it later
+        in your account.
+      </p>
+      <forum-email-verify-panel (verified)="confirmed()" (changeAddress)="changeAddress()" />
       <div class="actions step-actions email-step-actions">
         <button
           class="button outline"
           type="button"
-          [disabled]="saving() || !store.canEdit()"
+          [disabled]="store.busy() || !store.canEdit()"
           (click)="back.emit()"
         >
           ← Back
         </button>
         <div class="email-step-choices">
-          <button class="button outline" type="button" [disabled]="saving()" (click)="skip()">
-            Skip
-          </button>
-          <button class="button" type="submit" [disabled]="saving()">
-            {{ saving() ? 'Saving…' : 'Save & continue' }}
+          <button class="button outline" type="button" [disabled]="store.busy()" (click)="skip()">
+            Skip for now
           </button>
         </div>
       </div>
-    </form>
+    } @else {
+      <p class="email-step-body">
+        We’ll save it in your Personal details. You can switch email updates off in Notifications in
+        your account.
+      </p>
+      <form (ngSubmit)="save()" novalidate>
+        <label class="email-step-field"
+          >Email
+          <input
+            name="checkoutEmail"
+            type="email"
+            inputmode="email"
+            autocomplete="email"
+            [attr.maxlength]="emailMax"
+            [(ngModel)]="email"
+            (ngModelChange)="error.set('')"
+            [disabled]="saving()"
+            [attr.aria-invalid]="error() ? 'true' : null"
+            [attr.aria-describedby]="error() ? 'checkout-email-error' : null"
+          />
+        </label>
+        @if (error()) {
+          <p class="inline-error" id="checkout-email-error" role="alert">{{ error() }}</p>
+        }
+        <div class="actions step-actions email-step-actions">
+          <button
+            class="button outline"
+            type="button"
+            [disabled]="saving() || !store.canEdit()"
+            (click)="back.emit()"
+          >
+            ← Back
+          </button>
+          <div class="email-step-choices">
+            <button class="button outline" type="button" [disabled]="saving()" (click)="skip()">
+              Skip
+            </button>
+            <button class="button" type="submit" [disabled]="saving()">
+              {{ saving() ? 'Saving…' : 'Save & continue' }}
+            </button>
+          </div>
+        </div>
+      </form>
+    }
   `,
   styles: `
     .email-step-body {
@@ -108,6 +134,10 @@ export class CheckoutEmailStep {
   protected email = '';
   protected readonly error = signal('');
   protected readonly saving = signal(false);
+  /** 'verify' shows the code panel for an address waiting for its code (quick 261203-mv8). */
+  protected readonly mode = signal<'enter' | 'verify'>(
+    this.store.profile()?.pending_email ? 'verify' : 'enter',
+  );
 
   protected async save(): Promise<void> {
     if (this.saving()) return;
@@ -116,11 +146,25 @@ export class CheckoutEmailStep {
     try {
       const result = await this.store.saveCheckoutEmail(this.email);
       if (result === 'saved') this.answered.emit();
+      else if (result === 'pending') this.mode.set('verify');
       else if (result === 'invalid') this.error.set('Enter a valid email address.');
       else this.error.set('Couldn’t save your email. Try again, or skip.');
     } finally {
       this.saving.set(false);
     }
+  }
+
+  /** The code panel confirmed the email: review opens. */
+  protected confirmed(): void {
+    this.store.finishCheckoutEmail();
+    this.answered.emit();
+  }
+
+  /** Change address on the code panel: back to the field, with the address waiting for a code. */
+  protected changeAddress(): void {
+    this.email = this.store.profile()?.pending_email ?? this.email;
+    this.error.set('');
+    this.mode.set('enter');
   }
 
   protected skip(): void {

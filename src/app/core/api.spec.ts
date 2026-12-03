@@ -121,6 +121,72 @@ describe('Website network boundaries', () => {
       api.request('/me', 'PATCH', { email: 'bad' }, undefined, false),
     ).rejects.toMatchObject({ code: 'http_422', fields: [] });
   });
+  describe('email code routes (quick 261203-mv8)', () => {
+    function answer(status: number, body: unknown) {
+      fakeFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    }
+    const verify = () =>
+      api.request('/me/email/verify', 'POST', { code: '123456' }, undefined, false);
+    const resend = () => api.request('/me/email/resend', 'POST', undefined, undefined, false);
+    it('a wrong code keeps its own code and the code field, and never the server text', async () => {
+      live();
+      answer(422, {
+        code: 'email_code_incorrect',
+        message: 'That code is not right. Check the latest email and try again.',
+        details: { fields: [{ path: 'code' }], attempts_left: 3 },
+      });
+      const error = (await verify().catch((e: Error) => e)) as Error;
+      expect(error).toMatchObject({ code: 'email_code_incorrect', fields: ['code'] });
+      expect(error.message).toBe(
+        'That code is not right. Check the latest email from Forum Labs and try again.',
+      );
+    });
+    it('maps the 409 answers to their own codes', async () => {
+      live();
+      for (const code of ['email_code_expired', 'email_code_locked', 'email_not_pending']) {
+        answer(409, { code, message: 'server text with someone@example.test' });
+        const error = (await verify().catch((e: Error) => e)) as Error;
+        expect(error).toMatchObject({ code, fields: [] });
+        expect(error.message).not.toContain('@');
+      }
+    });
+    it('a resend that is too soon is rate_limited, and mail being off is service_unavailable', async () => {
+      live();
+      answer(429, { code: 'rate_limited', details: { retry_after_seconds: 42 } });
+      await expect(resend()).rejects.toMatchObject({ code: 'rate_limited' });
+      answer(503, { code: 'service_unavailable', details: { email: 'down' } });
+      await expect(resend()).rejects.toMatchObject({ code: 'service_unavailable' });
+    });
+    it('a malformed code is a validation_error on the code field', async () => {
+      live();
+      answer(422, { code: 'validation_failed', details: { fields: [{ path: 'code' }] } });
+      await expect(verify()).rejects.toMatchObject({
+        code: 'validation_error',
+        fields: ['code'],
+      });
+    });
+    it('an unknown code on these routes falls back to the status', async () => {
+      live();
+      answer(409, { code: 'something_else' });
+      await expect(verify()).rejects.toMatchObject({ code: 'http_409' });
+    });
+    it('other routes keep their mapping for the same answers', async () => {
+      live();
+      answer(409, { code: 'email_code_expired' });
+      await expect(api.request('/me', 'PATCH', {}, undefined, false)).rejects.toMatchObject({
+        code: 'http_409',
+      });
+      answer(429, { code: 'rate_limited' });
+      await expect(api.request('/me', 'PATCH', {}, undefined, false)).rejects.toMatchObject({
+        code: 'http_429',
+      });
+    });
+  });
   it('rejects an expired OAuth callback and erases its verifier and URL code', async () => {
     live();
     history.replaceState(null, '', '/auth/callback?code=expired-code');

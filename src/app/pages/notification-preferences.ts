@@ -42,16 +42,18 @@ interface Row {
               <div class="pref-row">
                 <span class="pref-text">
                   <span class="pref-title" id="pref-email_updates-title">{{ row.title }}</span>
-                  <small id="pref-email_updates-hint"
-                    >Add an email in your details to get email updates.</small
-                  >
+                  <small id="pref-email_updates-hint">{{
+                    unverifiedEmail()
+                      ? 'Verify your email in your details to get email updates.'
+                      : 'Add an email in your details to get email updates.'
+                  }}</small>
                   @if (!store.preview()) {
                     <button
                       type="button"
                       class="button outline small pref-add-email"
                       (click)="addEmail.emit()"
                     >
-                      Add email
+                      {{ unverifiedEmail() ? 'Verify email' : 'Add email' }}
                     </button>
                   }
                 </span>
@@ -223,7 +225,16 @@ export class NotificationPreferences {
   /** The value a switch shows while its change is being saved. */
   private readonly shown = signal<Partial<Record<NotificationChannel, boolean>>>({});
   protected readonly status = signal<{ kind: 'saved' | 'failed'; text: string } | null>(null);
-  protected readonly hasEmail = computed(() => !!this.store.profile()?.email?.trim());
+  /** Email updates go only to a verified email (quick 261203-mv8). */
+  protected readonly hasEmail = computed(() => {
+    const p = this.store.profile();
+    return !!p?.email?.trim() && p.email_verified === true;
+  });
+  /** An email is saved or waiting for its code, but not verified yet. */
+  protected readonly unverifiedEmail = computed(() => {
+    const p = this.store.profile();
+    return !this.hasEmail() && !!(p?.email?.trim() || p?.pending_email?.trim());
+  });
   /** Live and the profile not loaded yet: whether there is an email is not known (AUDIT-5d). */
   protected readonly profileLoading = computed(
     () => !this.store.preview() && this.store.profile() === null,

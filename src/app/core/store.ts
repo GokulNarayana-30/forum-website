@@ -59,11 +59,24 @@ export interface ReportLink {
   testName: string;
 }
 export type ReportsState = 'idle' | 'loading' | 'loaded' | 'failed';
+/** What a 6-digit email code check came to (quick 261203-mv8). */
+export type EmailVerifyResult =
+  'verified' | 'incorrect' | 'expired' | 'locked' | 'not_pending' | 'invalid' | 'failed';
+/** What asking for a new email code came to (quick 261203-mv8). */
+export type EmailResendResult = 'sent' | 'wait' | 'not_pending' | 'unavailable' | 'failed';
 interface Profile extends Person {
   email?: string;
   phone?: string;
   /** True when Supabase confirmed this same number by code (read by the API). */
   mobile_verified?: boolean;
+  /** True when the saved email is proven (by code, or equal to the confirmed sign-in email). */
+  email_verified?: boolean;
+  /** A new address waiting for its 6-digit code (quick 261203-mv8); never a delivery address. */
+  pending_email?: string | null;
+  /** When the current code stops working; null when there is no usable code. */
+  pending_email_expires_at?: string | null;
+  /** Before this instant a new code is refused; null when one can be asked for now. */
+  pending_email_resend_at?: string | null;
   patient_id?: string;
   account_status?: string;
 }
@@ -834,7 +847,7 @@ export class WebsiteStore {
    * other profile field) and opens review. Never shows the global error banner; the step shows
    * its own message.
    */
-  async saveCheckoutEmail(value: string): Promise<'saved' | 'invalid' | 'failed'> {
+  async saveCheckoutEmail(value: string): Promise<'saved' | 'pending' | 'invalid' | 'failed'> {
     if (this.preview() || !this.emailStep() || this.busy()) return 'failed';
     const email = value.trim();
     if (!email || !isValidEmail(email)) return 'invalid';
@@ -846,14 +859,20 @@ export class WebsiteStore {
       if (saved && typeof saved === 'object' && (owner === null || saved.id === owner))
         this.profile.set(saved);
       else if (owner !== null) return 'failed';
-      this.checkoutEmailAnswered = true;
-      this.emailStep.set(false);
+      // A new address waits for its code: the step stays open on the code panel (quick 261203-mv8).
+      if (saved && typeof saved === 'object' && saved.pending_email) return 'pending';
+      this.finishCheckoutEmail();
       return 'saved';
     } catch (e) {
       return e instanceof WebsiteError && e.fields.includes('email') ? 'invalid' : 'failed';
     } finally {
       this.busy.set(false);
     }
+  }
+  /** The email question is answered (saved, or confirmed with its code): review opens. */
+  finishCheckoutEmail(): void {
+    this.checkoutEmailAnswered = true;
+    this.emailStep.set(false);
   }
   /** Skip on the email question: nothing is saved, review opens. */
   skipCheckoutEmail(): void {
@@ -1199,7 +1218,9 @@ export class WebsiteStore {
     this.launchingOrders.add(path);
     try {
       const value = email.trim();
-      if (value && !owner.email) {
+      // PayU gets only a verified email (quick 261203-mv8): a typed one is saved, and waits for
+      // its code when the server does not count it as verified at once.
+      if (value && owner.email_verified !== true) {
         const profile = await this.patchProfile(
           owner.name,
           value,
@@ -1208,6 +1229,7 @@ export class WebsiteStore {
         );
         if (!this.isPaymentOwner(owner.id) || profile.id !== owner.id) return 'unavailable';
         this.profile.set(profile);
+        if (profile.email_verified !== true) return 'email_verify';
       }
       if (!this.isPaymentOwner(owner.id)) return 'unavailable';
       const result = await this.api.request<{ kind: string; checkout_url?: unknown }>(
@@ -1352,6 +1374,105 @@ export class WebsiteStore {
       if (phone) await this.api.request('/me/mobile', 'PUT', { phone });
       await this.loadAccount();
     });
+  }
+  /**
+   * Checks the 6-digit code sent to the pending (or saved unverified) email. It shows no global
+   * banner: the code panel says what happened, and never with an address in it (quick 261203-mv8).
+   */
+  async verifyEmail(value: string): Promise<EmailVerifyResult> {
+    if (this.preview() || !this.signedIn()) return 'failed';
+    const code = value.trim();
+    if (!/^\d{6}$/.test(code)) return 'invalid';
+    const answer = await this.emailRequest(() =>
+      this.api.request<Profile>('/me/email/verify', 'POST', { code }),
+    );
+    if (answer === true) return 'verified';
+    switch (answer) {
+      case 'email_code_incorrect':
+        return 'incorrect';
+      case 'email_code_expired':
+        return 'expired';
+      case 'email_code_locked':
+        return 'locked';
+      case 'email_not_pending':
+        return 'not_pending';
+      case 'validation_error':
+        return 'invalid';
+      default:
+        return 'failed';
+    }
+  }
+  /** Sends a new code (or the first code for a saved unverified email). */
+  async resendEmailCode(): Promise<EmailResendResult> {
+    if (this.preview() || !this.signedIn()) return 'failed';
+    const answer = await this.emailRequest(() =>
+      this.api.request<Profile>('/me/email/resend', 'POST'),
+    );
+    if (answer === true) return 'sent';
+    switch (answer) {
+      case 'rate_limited':
+      case 'http_429':
+        return 'wait';
+      case 'email_not_pending':
+        return 'not_pending';
+      case 'service_unavailable':
+        return 'unavailable';
+      default:
+        return 'failed';
+    }
+  }
+  /** Drops the address waiting for its code; the saved email stays. */
+  async cancelPendingEmail(): Promise<boolean> {
+    if (this.preview() || !this.signedIn()) return false;
+    return (
+      (await this.emailRequest(() => this.api.request<Profile>('/me/email/pending', 'DELETE'))) ===
+      true
+    );
+  }
+  /**
+   * One email code request: keeps a 200 Profile only for the same signed-in account and answers
+   * true, else the error code. A refusal reads the profile again (best effort), so the panel shows
+   * the server's current code and wait times.
+   */
+  private async emailRequest(send: () => Promise<Profile>): Promise<true | string> {
+    if (this.busy()) return 'busy';
+    const owner = this.profile()?.id ?? null;
+    if (!owner) return 'failed';
+    this.busy.set(true);
+    try {
+      const answer = await send();
+      if (!this.keepOwnProfile(owner, answer)) return 'failed';
+      return true;
+    } catch (e) {
+      if (isAccountUnavailable(e)) {
+        this.clearPrivateState();
+        this.demoSignedIn.set(false);
+        return 'failed';
+      }
+      const code = e instanceof WebsiteError ? e.code : 'failed';
+      if (e instanceof WebsiteError && !['network', 'sign_in', 'preview'].includes(code)) {
+        try {
+          this.keepOwnProfile(owner, await this.api.request<Profile>('/me'));
+        } catch {
+          /* the panel still says what happened */
+        }
+      }
+      return code;
+    } finally {
+      this.busy.set(false);
+    }
+  }
+  private keepOwnProfile(owner: string, answer: unknown): boolean {
+    if (
+      !answer ||
+      typeof answer !== 'object' ||
+      (answer as Profile).id !== owner ||
+      !this.signedIn() ||
+      this.profile()?.id !== owner
+    )
+      return false;
+    this.profile.set(answer as Profile);
+    return true;
   }
   async addFamily(data: Record<string, unknown>): Promise<void> {
     if (this.preview()) return;

@@ -115,7 +115,14 @@ export interface PaymentStatusView {
   can_switch: boolean;
 }
 export type PayuLaunch =
-  'redirected' | 'checking' | 'failed' | 'unavailable' | 'not_due' | 'email_required';
+  | 'redirected'
+  | 'checking'
+  | 'failed'
+  | 'unavailable'
+  | 'not_due'
+  | 'email_required'
+  /** A typed PayU email is saved but waits for its 6-digit code (quick 261203-mv8). */
+  | 'email_verify';
 
 export function paymentOrderId(value: string | null): string | null {
   return value &&

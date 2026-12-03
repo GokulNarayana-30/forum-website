@@ -15,17 +15,24 @@ function fakeStore() {
     error: signal(''),
     errorFields: signal<string[]>([]),
     profile: signal<{
+      id?: string;
       name: string;
       date_of_birth: string;
       gender: string;
       phone: string;
       email: string | null;
+      email_verified?: boolean;
+      pending_email?: string | null;
+      pending_email_expires_at?: string | null;
+      pending_email_resend_at?: string | null;
     } | null>({
+      id: 'owner-a',
       name: 'Sample customer',
       date_of_birth: '1990-01-01',
       gender: 'male',
       phone: '+919876543210',
       email: 'sample@example.invalid',
+      email_verified: true,
     }),
     people: signal([
       { id: 'me', name: 'Sample customer', relation: 'self' },
@@ -43,6 +50,9 @@ function fakeStore() {
       .mockResolvedValue({ booking_updates: true, email_updates: true, reminders: true }),
     setNotificationPreference: vi.fn(),
     signOut: vi.fn(),
+    verifyEmail: vi.fn(),
+    resendEmailCode: vi.fn().mockResolvedValue('sent'),
+    cancelPendingEmail: vi.fn().mockResolvedValue(true),
   };
 }
 describe('Customer account sections', () => {
@@ -328,7 +338,14 @@ describe('Customer account sections', () => {
 
   it('confirms before removing a saved family member or address', async () => {
     store.addresses.set([
-      { id: 'addr-1', type: 'home', house: '12', street: 'MG Road', area: 'Indiranagar', pincode: '560038' },
+      {
+        id: 'addr-1',
+        type: 'home',
+        house: '12',
+        street: 'MG Road',
+        area: 'Indiranagar',
+        pincode: '560038',
+      },
     ]);
     const fixture = await render();
     const root: HTMLElement = fixture.nativeElement;
@@ -465,6 +482,121 @@ describe('Customer account sections', () => {
         '',
         'late@example.test',
       );
+    });
+  });
+  describe('Email verification (quick 261203-mv8)', () => {
+    function emailRow(root: HTMLElement): HTMLElement {
+      const dt = Array.from(root.querySelectorAll('dt')).find(
+        (d) => d.textContent?.trim() === 'Email address',
+      );
+      if (!dt) throw new Error('Missing Email address row');
+      return dt.parentElement as HTMLElement;
+    }
+    const later = '2099-12-03T10:15:00Z';
+    it('a verified email shows the Verified badge and no code link', async () => {
+      const fixture = await render();
+      const row = emailRow(fixture.nativeElement);
+      expect(row.textContent).toContain('sample@example.invalid');
+      expect(row.querySelector('.badge.verified')?.textContent).toContain('Verified');
+      expect(row.querySelector('button')).toBeNull();
+      expect(fixture.nativeElement.querySelector('forum-email-verify-panel')).toBeNull();
+    });
+    it('a saved unverified email offers Verify with a code, which sends a code and opens the panel', async () => {
+      store.profile.set({ ...store.profile()!, email_verified: false });
+      store.resendEmailCode.mockImplementation(async () => {
+        store.profile.set({
+          ...store.profile()!,
+          pending_email: 'sample@example.invalid',
+          pending_email_expires_at: later,
+        });
+        return 'sent';
+      });
+      const fixture = await render();
+      const root: HTMLElement = fixture.nativeElement;
+      const row = emailRow(root);
+      expect(row.querySelector('.badge.verified')).toBeNull();
+      const link = Array.from(row.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Verify with a code'),
+      ) as HTMLButtonElement;
+      expect(link).toBeTruthy();
+      expect(link.classList).toContain('link-button');
+      link.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(store.resendEmailCode).toHaveBeenCalledTimes(1);
+      expect(root.querySelector('forum-email-verify-panel')).not.toBeNull();
+      expect(root.textContent).toContain('We sent a 6-digit code to sample@example.invalid.');
+    });
+    it('a pending address shows its own row with the panel under the current email', async () => {
+      store.profile.set({
+        ...store.profile()!,
+        pending_email: 'new@example.test',
+        pending_email_expires_at: later,
+      });
+      const fixture = await render();
+      const root: HTMLElement = fixture.nativeElement;
+      const row = emailRow(root);
+      expect(row.textContent).toContain('sample@example.invalid');
+      expect(row.querySelector('.badge.verified')).not.toBeNull();
+      const dts = Array.from(root.querySelectorAll('dt')).map((d) => d.textContent?.trim());
+      const pendingIndex = dts.indexOf('New email waiting for a code');
+      expect(pendingIndex).toBeGreaterThan(dts.indexOf('Email address'));
+      const pendingRow = root.querySelectorAll('dt')[pendingIndex].parentElement as HTMLElement;
+      expect(pendingRow.textContent).toContain('new@example.test');
+      expect(pendingRow.querySelector('forum-email-verify-panel')).not.toBeNull();
+      expect(
+        Array.from(pendingRow.querySelectorAll('button')).some((b) =>
+          b.textContent?.includes('Cancel this change'),
+        ),
+      ).toBe(true);
+    });
+    it('Edit details prefills the pending address', async () => {
+      store.profile.set({
+        ...store.profile()!,
+        pending_email: 'new@example.test',
+        pending_email_expires_at: later,
+      });
+      const fixture = await render();
+      const root: HTMLElement = fixture.nativeElement;
+      button(root, 'Edit details').click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect((root.querySelector('[name="email"]') as HTMLInputElement).value).toBe(
+        'new@example.test',
+      );
+      expect(root.textContent).toContain(
+        'You can leave this empty. We send a code to confirm a new email.',
+      );
+    });
+    it('a saved change that waits for its code says to enter the code, without the address', async () => {
+      store.saveProfile.mockImplementation(async () => {
+        store.profile.set({
+          ...store.profile()!,
+          pending_email: 'new@example.test',
+          pending_email_expires_at: later,
+        });
+      });
+      const fixture = await render();
+      const root: HTMLElement = fixture.nativeElement;
+      button(root, 'Edit details').click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const email = root.querySelector('[name="email"]') as HTMLInputElement;
+      email.value = 'new@example.test';
+      email.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      button(root, 'Save details').click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const status = root.querySelector('p[role="status"]')?.textContent ?? '';
+      expect(status).toContain(
+        'Your details have been saved. Enter the code we sent to confirm your email.',
+      );
+      expect(status).not.toContain('@');
     });
   });
   it('has a Notifications section whose Add email opens Edit details (quick 261201-nha)', async () => {

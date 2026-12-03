@@ -5,6 +5,8 @@ import { of } from 'rxjs';
 import { checkedPayuCheckoutUrl } from '../core/store';
 import { WebsiteStore } from '../core/store';
 import { PaymentStatus, appReturnLink } from './payment-status';
+import { By } from '@angular/platform-browser';
+import { EmailVerifyPanel } from './email-verify-panel';
 
 const orderId = 'abcdabcd-abcd-4bcd-8bcd-abcdabcdabcd';
 const status = {
@@ -21,7 +23,7 @@ describe('Website payment return', () => {
   let start: ReturnType<typeof vi.fn>;
   let switchPayu: ReturnType<typeof vi.fn>;
   const signedIn = signal(true);
-  const profile = signal<{ id: string } | null>({ id: 'owner-one' });
+  const profile = signal<Record<string, unknown> | null>({ id: 'owner-one' });
   function mount({ platform = 'browser', id = orderId, embedded = false, app = false } = {}) {
     TestBed.configureTestingModule({
       imports: [PaymentStatus],
@@ -53,6 +55,10 @@ describe('Website payment return', () => {
             paymentBooking: booking,
             switchPayu,
             startPayu: start,
+            busy: signal(false),
+            verifyEmail: vi.fn(),
+            resendEmailCode: vi.fn(),
+            cancelPendingEmail: vi.fn(),
           },
         },
       ],
@@ -108,7 +114,9 @@ describe('Website payment return', () => {
 
     it('a booking card on the website never shows it, even with app=1', () => {
       const fixture = mount({ platform: 'server', app: true, embedded: true });
-      expect(fixture.nativeElement.textContent).not.toContain('Taking you back to the Forum Labs app');
+      expect(fixture.nativeElement.textContent).not.toContain(
+        'Taking you back to the Forum Labs app',
+      );
     });
   });
 
@@ -168,7 +176,12 @@ describe('Website payment return', () => {
 
   // Owner, 2026-11-21: while our own Verify confirms PayU's reply, say so plainly and never invite a second payment.
   it('shows processing with a calm note and no retry while the server checks the payment', async () => {
-    read.mockResolvedValue({ ...status, payment_state: 'checking', can_retry: false, can_switch: true });
+    read.mockResolvedValue({
+      ...status,
+      payment_state: 'checking',
+      can_retry: false,
+      can_switch: true,
+    });
     const fixture = mount();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -180,26 +193,111 @@ describe('Website payment return', () => {
   });
 
   // Owner, 2026-11-21: the server sends a fallback email, so no state asks for one unless the server requires it.
-  it.each(['paid', 'checking', 'retryable', 'awaiting_payment', 'expired'])('shows no email box when %s', async (state) => {
-    read.mockResolvedValue({ ...status, payment_state: state, can_retry: state === 'retryable' || state === 'awaiting_payment',
-      can_switch: false });
-    const fixture = mount();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('input[type=email]')).toBeNull();
-    expect(fixture.nativeElement.textContent).not.toContain('Skip email');
+  it.each(['paid', 'checking', 'retryable', 'awaiting_payment', 'expired'])(
+    'shows no email box when %s',
+    async (state) => {
+      read.mockResolvedValue({
+        ...status,
+        payment_state: state,
+        can_retry: state === 'retryable' || state === 'awaiting_payment',
+        can_switch: false,
+      });
+      const fixture = mount();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('input[type=email]')).toBeNull();
+      expect(fixture.nativeElement.textContent).not.toContain('Skip email');
+    },
+  );
+
+  describe('a PayU email that waits for its code (quick 261203-mv8)', () => {
+    const waiting = {
+      id: 'owner-one',
+      email: null,
+      email_verified: false,
+      pending_email: 'payer@example.test',
+      pending_email_expires_at: '2099-12-03T10:15:00Z',
+      pending_email_resend_at: null,
+    };
+    function buttons(fixture: { nativeElement: HTMLElement }) {
+      return [
+        ...(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>),
+      ];
+    }
+    async function reachCodePanel() {
+      read.mockResolvedValue({
+        ...status,
+        payment_state: 'awaiting_payment',
+        can_retry: true,
+        can_switch: true,
+      });
+      start.mockImplementation(async () => {
+        // The store keeps the PATCH answer: a new profile object for the same account.
+        profile.set({ ...waiting });
+        return 'email_verify';
+      });
+      const fixture = mount();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      buttons(fixture)
+        .find((button) => button.textContent?.includes('Pay online'))!
+        .click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      return fixture;
+    }
+    it('asks for the code with the shared panel', async () => {
+      const fixture = await reachCodePanel();
+      const text = fixture.nativeElement.textContent as string;
+      expect(text).toContain('Enter the code we sent to your email to continue online payment.');
+      expect(fixture.nativeElement.querySelector('forum-email-verify-panel')).not.toBeNull();
+      expect(text).toContain('We sent a 6-digit code to payer@example.test.');
+      expect(fixture.nativeElement.querySelector('.pay-note')?.textContent).not.toContain('@');
+    });
+    it('a confirmed code starts the payment again without saving the email again', async () => {
+      const fixture = await reachCodePanel();
+      start.mockReset();
+      start.mockResolvedValue('checking');
+      fixture.debugElement.query(By.directive(EmailVerifyPanel)).componentInstance.verified.emit();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledWith(orderId, '');
+    });
+    it('Change address returns to the email field', async () => {
+      const fixture = await reachCodePanel();
+      fixture.debugElement
+        .query(By.directive(EmailVerifyPanel))
+        .componentInstance.changeAddress.emit();
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('input[type=email]')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('forum-email-verify-panel')).toBeNull();
+    });
   });
 
   // Owner, 2026-11-21: a manual check whose answer is unchanged looked like nothing happened.
   it('shows Checking… while a manual check runs, then when it was checked', async () => {
-    read.mockResolvedValue({ ...status, payment_state: 'retryable', can_retry: true, can_switch: false });
+    read.mockResolvedValue({
+      ...status,
+      payment_state: 'retryable',
+      can_retry: true,
+      can_switch: false,
+    });
     const fixture = mount();
     await fixture.whenStable();
     fixture.detectChanges();
     let answer!: (value: unknown) => void;
-    read.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
-    const check = () => [...(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)]
-      .find((button) => /Check status|Checking/.test(button.textContent ?? ''))!;
+    read.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const check = () =>
+      [...(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)].find(
+        (button) => /Check status|Checking/.test(button.textContent ?? ''),
+      )!;
     check().click();
     fixture.detectChanges();
     expect(check().textContent).toContain('Checking…');
@@ -214,12 +312,18 @@ describe('Website payment return', () => {
 
   // Owner test, 2026-11-22: PayU's test system did not answer, so no payment started.
   it('says PayU could not be reached and nothing was charged when a start fails, once', async () => {
-    read.mockResolvedValue({ ...status, payment_state: 'retryable', can_retry: true, can_switch: true });
+    read.mockResolvedValue({
+      ...status,
+      payment_state: 'retryable',
+      can_retry: true,
+      can_switch: true,
+    });
     const fixture = mount();
     await fixture.whenStable();
     fixture.detectChanges();
-    const retry = [...(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)]
-      .find((button) => button.textContent?.includes('Try payment again'))!;
+    const retry = [
+      ...(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>),
+    ].find((button) => button.textContent?.includes('Try payment again'))!;
     retry.click();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -230,7 +334,12 @@ describe('Website payment return', () => {
   });
 
   it('names an unfinished payment plainly and offers the retry', async () => {
-    read.mockResolvedValue({ ...status, payment_state: 'retryable', can_retry: true, can_switch: true });
+    read.mockResolvedValue({
+      ...status,
+      payment_state: 'retryable',
+      can_retry: true,
+      can_switch: true,
+    });
     const fixture = mount();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -276,7 +385,12 @@ describe('Website payment return', () => {
   });
 
   it('shows the amount and reference while processing', async () => {
-    read.mockResolvedValue({ ...status, payment_state: 'checking', can_retry: false, can_switch: false });
+    read.mockResolvedValue({
+      ...status,
+      payment_state: 'checking',
+      can_retry: false,
+      can_switch: false,
+    });
     const fixture = mount();
     await fixture.whenStable();
     // The booking details load just after the status answer.
@@ -289,11 +403,18 @@ describe('Website payment return', () => {
   });
 
   it('offers no switch to pay at collection while the payment is being confirmed', async () => {
-    read.mockResolvedValue({ ...status, payment_state: 'checking', can_retry: false, can_switch: true });
+    read.mockResolvedValue({
+      ...status,
+      payment_state: 'checking',
+      can_retry: false,
+      can_switch: true,
+    });
     const fixture = mount();
     await fixture.whenStable();
     fixture.detectChanges();
-    const buttons = [...(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)];
+    const buttons = [
+      ...(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>),
+    ];
     expect(buttons.some((button) => button.textContent?.includes('Pay at collection'))).toBe(false);
   });
 

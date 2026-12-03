@@ -8,9 +8,15 @@ const ALL_ON = { booking_updates: true, email_updates: true, reminders: true };
 
 function fakeStore() {
   return {
-    profile: signal<{ id: string; email?: string } | null>({
+    profile: signal<{
+      id: string;
+      email?: string | null;
+      email_verified?: boolean;
+      pending_email?: string | null;
+    } | null>({
       id: 'owner-a',
       email: 'me@example.test',
+      email_verified: true,
     }),
     preview: signal(false),
     canEdit: signal(true),
@@ -210,18 +216,67 @@ describe('Account notifications (quick 261201-nha)', () => {
       Array.from(root.querySelectorAll('button')).some((b) => b.textContent?.includes('Add email'));
     expect(hasAddEmail()).toBe(false);
     expect(sw('email_updates').disabled).toBe(true);
-    expect(sw('email_updates').closest('.pref-row')?.textContent).toContain('Loading your details…');
+    expect(sw('email_updates').closest('.pref-row')?.textContent).toContain(
+      'Loading your details…',
+    );
     expect(sw('booking_updates').disabled).toBe(false);
 
-    store.profile.set({ id: 'owner-a', email: 'me@example.test' });
+    store.profile.set({ id: 'owner-a', email: 'me@example.test', email_verified: true });
     fixture.detectChanges();
     expect(sw('email_updates').disabled).toBe(false);
-    expect(sw('email_updates').closest('.pref-row')?.textContent).not.toContain('Loading your details…');
+    expect(sw('email_updates').closest('.pref-row')?.textContent).not.toContain(
+      'Loading your details…',
+    );
     expect(hasAddEmail()).toBe(false);
 
     store.profile.set({ id: 'owner-a' });
     fixture.detectChanges();
     expect(hasAddEmail()).toBe(true);
     expect(sw('email_updates').disabled).toBe(true);
+  });
+
+  describe('an email that is not confirmed yet (quick 261203-mv8)', () => {
+    function verifyButton(root: HTMLElement) {
+      return Array.from(root.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Verify email'),
+      ) as HTMLButtonElement | undefined;
+    }
+    for (const [label, profile] of [
+      [
+        'a saved unverified email',
+        { id: 'owner-a', email: 'me@example.test', email_verified: false },
+      ],
+      [
+        'a pending email',
+        { id: 'owner-a', email: null, email_verified: false, pending_email: 'new@example.test' },
+      ],
+    ] as const) {
+      it(`${label} asks to verify instead of offering the switch`, async () => {
+        store.profile.set({ ...profile });
+        const { fixture, root, sw, addEmail } = await render();
+        expect(sw('email_updates').disabled).toBe(true);
+        expect(sw('email_updates').checked).toBe(false);
+        const row = sw('email_updates').closest('.pref-row') as HTMLElement;
+        expect(row.textContent).toContain(
+          'Verify your email in your details to get email updates.',
+        );
+        expect(row.textContent).not.toContain('@');
+        expect(
+          Array.from(row.querySelectorAll('button')).some((b) =>
+            b.textContent?.includes('Add email'),
+          ),
+        ).toBe(false);
+        const verify = verifyButton(root);
+        expect(verify).toBeTruthy();
+        verify!.click();
+        fixture.detectChanges();
+        expect(addEmail).toHaveBeenCalledTimes(1);
+      });
+    }
+    it('a verified email keeps the switch and no Verify email button', async () => {
+      const { root, sw } = await render();
+      expect(sw('email_updates').disabled).toBe(false);
+      expect(verifyButton(root)).toBeUndefined();
+    });
   });
 });

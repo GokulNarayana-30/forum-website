@@ -324,7 +324,11 @@ describe('Customer website booking boundaries', () => {
     expect(await store.startPayu(pendingOrder.id)).toBe('email_required');
     expect(api.request).toHaveBeenCalledTimes(1);
     api.request
-      .mockResolvedValueOnce({ ...store.profile(), email: 'payer@example.test' })
+      .mockResolvedValueOnce({
+        ...store.profile(),
+        email: 'payer@example.test',
+        email_verified: true,
+      })
       .mockResolvedValueOnce({ kind: 'payu_checkout_pending' });
     expect(await store.startPayu(pendingOrder.id, ' payer@example.test ')).toBe('checking');
     expect(api.request.mock.calls[1]).toEqual([
@@ -337,6 +341,56 @@ describe('Customer website booking boundaries', () => {
         gender: 'female',
       },
     ]);
+  });
+
+  it('a typed PayU email that is still waiting for its code stops before PayU (quick 261203-mv8)', async () => {
+    liveCheckout();
+    store.profile.set({
+      id: 'owner-a',
+      name: 'Account name',
+      relation: 'self',
+      date_of_birth: '1999-01-01',
+      gender: 'female',
+      email: 'old@example.test',
+      email_verified: false,
+    } as never);
+    api.request.mockResolvedValueOnce({
+      ...store.profile(),
+      pending_email: 'payer@example.test',
+      pending_email_expires_at: '2026-11-02T06:15:00Z',
+    });
+    expect(await store.startPayu(pendingOrder.id, 'payer@example.test')).toBe('email_verify');
+    expect(api.request).toHaveBeenCalledTimes(1);
+    expect(api.request.mock.calls[0][0]).toBe('/me');
+    expect(api.request.mock.calls[0][1]).toBe('PATCH');
+    expect(store.profile()?.pending_email).toBe('payer@example.test');
+    expect(store.message()).not.toContain('@');
+    expect(store.error()).not.toContain('@');
+  });
+
+  it('a typed PayU email that comes back verified goes on to PayU (quick 261203-mv8)', async () => {
+    liveCheckout();
+    store.profile.set({ id: 'owner-a', name: 'Account name', relation: 'self' });
+    api.request
+      .mockResolvedValueOnce({ ...store.profile(), email: 'me@example.test', email_verified: true })
+      .mockResolvedValueOnce({ kind: 'payu_checkout_pending' });
+    expect(await store.startPayu(pendingOrder.id, 'me@example.test')).toBe('checking');
+    expect(api.request.mock.calls[1][0]).toBe(`/orders/${pendingOrder.id}/payu/attempts`);
+  });
+
+  it('a verified owner is never PATCHed again before PayU (quick 261203-mv8)', async () => {
+    liveCheckout();
+    store.profile.set({
+      id: 'owner-a',
+      name: 'Account name',
+      relation: 'self',
+      email: 'me@example.test',
+      email_verified: true,
+    } as never);
+    api.request.mockResolvedValueOnce({ kind: 'payu_checkout_pending' });
+    expect(await store.startPayu(pendingOrder.id, 'other@example.test')).toBe('checking');
+    expect(api.request).toHaveBeenCalledTimes(1);
+    expect(api.request.mock.calls[0][0]).toBe(`/orders/${pendingOrder.id}/payu/attempts`);
   });
 
   it('offers only collection payment for an unknown or zero total and recovers from a disabled PayU choice', async () => {
@@ -917,6 +971,38 @@ describe('Customer website booking boundaries', () => {
       expect(store.emailStep()).toBe(false);
       expect(store.busy()).toBe(false);
     });
+    it('an email that comes back waiting for its code is pending, and the step stays open (quick 261203-mv8)', async () => {
+      liveCheckout();
+      store.step.set(CHECKOUT_STEP.review);
+      store.emailStep.set(true);
+      api.request.mockResolvedValueOnce({
+        ...noEmail(),
+        email: null,
+        email_verified: false,
+        pending_email: 'me@example.test',
+        pending_email_expires_at: '2026-11-02T06:15:00Z',
+      });
+      expect(await store.saveCheckoutEmail('me@example.test')).toBe('pending');
+      expect(store.emailStep()).toBe(true);
+      expect(store.profile()?.pending_email).toBe('me@example.test');
+      expect(store.message()).not.toContain('@');
+      expect(store.error()).not.toContain('@');
+      store.finishCheckoutEmail();
+      expect(store.emailStep()).toBe(false);
+    });
+    it('an email that comes back verified is saved, and the step closes (quick 261203-mv8)', async () => {
+      liveCheckout();
+      store.step.set(CHECKOUT_STEP.review);
+      store.emailStep.set(true);
+      api.request.mockResolvedValueOnce({
+        ...noEmail(),
+        email: 'me@example.test',
+        email_verified: true,
+        pending_email: null,
+      });
+      expect(await store.saveCheckoutEmail('me@example.test')).toBe('saved');
+      expect(store.emailStep()).toBe(false);
+    });
     it('a server refusal of the email is invalid, any other failure is failed, and the step stays', async () => {
       liveCheckout();
       store.step.set(CHECKOUT_STEP.review);
@@ -999,6 +1085,121 @@ describe('Customer website booking boundaries', () => {
       expect(store.step()).toBe(CHECKOUT_STEP.review);
       expect(store.emailStep()).toBe(false);
       expect(await store.saveCheckoutEmail('me@example.test')).toBe('failed');
+      expect(api.request).not.toHaveBeenCalled();
+    });
+  });
+  describe('Email verification (quick 261203-mv8)', () => {
+    const pending = {
+      id: 'owner-a',
+      name: 'Test',
+      relation: 'self',
+      email: 'old@example.test',
+      email_verified: true,
+      pending_email: 'new@example.test',
+      pending_email_expires_at: '2026-11-02T06:15:00Z',
+      pending_email_resend_at: '2026-11-02T06:01:00Z',
+    };
+    function noAt() {
+      expect(store.message()).not.toContain('@');
+      expect(store.error()).not.toContain('@');
+    }
+    it('verifyEmail posts the trimmed code, keeps the answer and says verified', async () => {
+      liveCheckout();
+      store.profile.set(pending as never);
+      api.request.mockResolvedValueOnce({
+        ...pending,
+        email: 'new@example.test',
+        pending_email: null,
+        pending_email_expires_at: null,
+        pending_email_resend_at: null,
+      });
+      expect(await store.verifyEmail(' 123456 ')).toBe('verified');
+      expect(api.request.mock.calls[0]).toEqual(['/me/email/verify', 'POST', { code: '123456' }]);
+      expect(store.profile()?.email).toBe('new@example.test');
+      expect(store.profile()?.pending_email).toBeNull();
+      expect(store.busy()).toBe(false);
+      noAt();
+    });
+    it('a malformed code is invalid with no request', async () => {
+      liveCheckout();
+      store.profile.set(pending as never);
+      expect(await store.verifyEmail('12a456')).toBe('invalid');
+      expect(await store.verifyEmail('12345')).toBe('invalid');
+      expect(api.request).not.toHaveBeenCalled();
+    });
+    it('maps each refusal to its outcome', async () => {
+      liveCheckout();
+      store.profile.set(pending as never);
+      const cases: [WebsiteError | Error, string][] = [
+        [new WebsiteError('email_code_incorrect', 'x', ['code']), 'incorrect'],
+        [new WebsiteError('email_code_expired'), 'expired'],
+        [new WebsiteError('email_code_locked'), 'locked'],
+        [new WebsiteError('email_not_pending'), 'not_pending'],
+        [new WebsiteError('validation_error', 'x', ['code']), 'invalid'],
+        [new WebsiteError('network'), 'failed'],
+        [new Error('boom'), 'failed'],
+      ];
+      for (const [error, outcome] of cases) {
+        api.request.mockReset();
+        api.request.mockImplementation(async (path: string) => {
+          if (path === '/me/email/verify') throw error;
+          return pending;
+        });
+        expect(await store.verifyEmail('123456')).toBe(outcome);
+        expect(store.busy()).toBe(false);
+        noAt();
+      }
+    });
+    it('resendEmailCode posts with no body and maps each answer', async () => {
+      liveCheckout();
+      store.profile.set(pending as never);
+      api.request.mockResolvedValueOnce({
+        ...pending,
+        pending_email_resend_at: '2026-11-02T06:02:00Z',
+      });
+      expect(await store.resendEmailCode()).toBe('sent');
+      expect(api.request.mock.calls[0]).toEqual(['/me/email/resend', 'POST']);
+      expect(store.profile()?.pending_email_resend_at).toBe('2026-11-02T06:02:00Z');
+      const cases: [WebsiteError | Error, string][] = [
+        [new WebsiteError('rate_limited'), 'wait'],
+        [new WebsiteError('http_429'), 'wait'],
+        [new WebsiteError('email_not_pending'), 'not_pending'],
+        [new WebsiteError('service_unavailable'), 'unavailable'],
+        [new WebsiteError('network'), 'failed'],
+      ];
+      for (const [error, outcome] of cases) {
+        api.request.mockReset();
+        api.request.mockImplementation(async (path: string) => {
+          if (path === '/me/email/resend') throw error;
+          return pending;
+        });
+        expect(await store.resendEmailCode()).toBe(outcome);
+        expect(store.busy()).toBe(false);
+        noAt();
+      }
+    });
+    it('cancelPendingEmail sends DELETE and keeps the answer', async () => {
+      liveCheckout();
+      store.profile.set(pending as never);
+      api.request.mockResolvedValueOnce({ ...pending, pending_email: null });
+      expect(await store.cancelPendingEmail()).toBe(true);
+      expect(api.request.mock.calls[0]).toEqual(['/me/email/pending', 'DELETE']);
+      expect(store.profile()?.pending_email).toBeNull();
+      api.request.mockRejectedValueOnce(new WebsiteError('network'));
+      expect(await store.cancelPendingEmail()).toBe(false);
+      noAt();
+    });
+    it('drops an answer for another account', async () => {
+      liveCheckout();
+      store.profile.set(pending as never);
+      api.request.mockResolvedValueOnce({ ...pending, id: 'owner-b' });
+      expect(await store.verifyEmail('123456')).toBe('failed');
+      expect(store.profile()?.id).toBe('owner-a');
+    });
+    it('does nothing in preview', async () => {
+      expect(await store.verifyEmail('123456')).toBe('failed');
+      expect(await store.resendEmailCode()).toBe('failed');
+      expect(await store.cancelPendingEmail()).toBe(false);
       expect(api.request).not.toHaveBeenCalled();
     });
   });
