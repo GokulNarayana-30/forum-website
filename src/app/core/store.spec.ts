@@ -14,6 +14,7 @@ describe('Customer website booking boundaries', () => {
     request: ReturnType<typeof vi.fn>;
     configure: ReturnType<typeof vi.fn>;
     clearSession: ReturnType<typeof vi.fn>;
+    signOut: ReturnType<typeof vi.fn>;
   };
   beforeEach(() => {
     sessionStorage.clear();
@@ -28,6 +29,7 @@ describe('Customer website booking boundaries', () => {
       request: vi.fn(),
       configure: vi.fn().mockResolvedValue(undefined),
       clearSession: vi.fn(),
+      signOut: vi.fn(),
     };
     TestBed.configureTestingModule({
       providers: [
@@ -106,14 +108,20 @@ describe('Customer website booking boundaries', () => {
       (store as unknown as { refreshPaymentPolicy(): Promise<void> }).refreshPaymentPolicy();
     it('shows when the server answers that online payment is off', async () => {
       liveCheckout();
-      api.request.mockResolvedValue({ cancellation_policy: 'Policy', online_payment_enabled: false });
+      api.request.mockResolvedValue({
+        cancellation_policy: 'Policy',
+        online_payment_enabled: false,
+      });
       await refresh();
       expect(store.canPayOnline()).toBe(false);
       expect(store.showOnlinePaymentOff()).toBe(true);
     });
     it('stays hidden when online payment is on, or the policy could not be read', async () => {
       liveCheckout();
-      api.request.mockResolvedValue({ cancellation_policy: 'Policy', online_payment_enabled: true });
+      api.request.mockResolvedValue({
+        cancellation_policy: 'Policy',
+        online_payment_enabled: true,
+      });
       await refresh();
       expect(store.showOnlinePaymentOff()).toBe(false);
       api.request.mockRejectedValue(new Error('offline'));
@@ -121,7 +129,10 @@ describe('Customer website booking boundaries', () => {
       expect(store.showOnlinePaymentOff()).toBe(false);
     });
     it('stays hidden in preview mode', async () => {
-      api.request.mockResolvedValue({ cancellation_policy: 'Policy', online_payment_enabled: false });
+      api.request.mockResolvedValue({
+        cancellation_policy: 'Policy',
+        online_payment_enabled: false,
+      });
       await refresh();
       expect(store.showOnlinePaymentOff()).toBe(false);
     });
@@ -194,7 +205,11 @@ describe('Customer website booking boundaries', () => {
     store.snapshot.set({ preparation: { fasting_required: false, instructions: [] } } as never);
     expect(store.needsFasting()).toBe(false);
     store.step.set(CHECKOUT_STEP.slot);
-    api.request.mockResolvedValue({ cart: { id: 'cart-a', lines: store.lines() }, people: [], quote: store.quote() });
+    api.request.mockResolvedValue({
+      cart: { id: 'cart-a', lines: store.lines() },
+      people: [],
+      quote: store.quote(),
+    });
     expect(await store.next()).toBe(true);
     expect(store.step()).toBe(CHECKOUT_STEP.review);
   });
@@ -214,7 +229,9 @@ describe('Customer website booking boundaries', () => {
   it('a fasting booking still needs the fasting note acknowledged before it continues', async () => {
     liveCheckout();
     store.preparationRead.set(false);
-    store.snapshot.set({ preparation: { fasting_required: true, fasting_hours_min: 10, fasting_hours_max: 12 } } as never);
+    store.snapshot.set({
+      preparation: { fasting_required: true, fasting_hours_min: 10, fasting_hours_max: 12 },
+    } as never);
     expect(store.needsFasting()).toBe(true);
     store.step.set(CHECKOUT_STEP.slot);
     expect(await store.next()).toBe(false);
@@ -458,12 +475,160 @@ describe('Customer website booking boundaries', () => {
     expect(api.request.mock.calls[0][0]).toContain('/checkout/attempts/');
     expect(store.attempt()).not.toBeNull();
   });
-  it('expired report links are blocked before navigation', () => {
-    store.documentLink.set({ url: 'https://files.example.invalid/report', expiresAt: now - 1 });
-    const event = new Event('click', { cancelable: true });
-    store.checkDocument(event);
-    expect(event.defaultPrevented).toBe(true);
+  describe('report links (I3, S4, I9)', () => {
+    const reportA = {
+      id: 'rep-a',
+      patient_first_name: 'Asha',
+      test_name: 'CBC',
+      status: 'ready',
+      version: 1,
+    };
+    const reportB = {
+      id: 'rep-b',
+      patient_first_name: 'Ravi',
+      test_name: 'LFT',
+      status: 'revised',
+      version: 2,
+    };
+    const linkA = {
+      url: 'https://files.example.invalid/a',
+      expiresAt: now + 60000,
+      reportId: 'rep-a',
+      version: 1,
+      patientFirstName: 'Asha',
+      testName: 'CBC',
+    };
+    const linkB = {
+      url: 'https://files.example.invalid/b',
+      expiresAt: now + 60000,
+      reportId: 'rep-b',
+      version: 2,
+      patientFirstName: 'Ravi',
+      testName: 'LFT',
+    };
+    function liveReports() {
+      api.config.set({
+        mode: 'live',
+        apiBaseUrl: 'https://api.example.invalid/v1',
+        supabaseUrl: 'https://auth.example.invalid',
+        publishableKey: 'sb_publishable_example',
+      });
+      api.signedIn.set(true);
+    }
+    it('opening a report clears the earlier link at once and binds the new one to its report, version and patient', async () => {
+      liveReports();
+      store.documentLink.set(linkA);
+      let answer!: (value: unknown) => void;
+      api.request.mockReturnValueOnce(new Promise((r) => (answer = r)));
+      const pending = store.openReport(reportB);
+      expect(store.documentLink()).toBeNull();
+      answer({
+        source: 'https://files.example.invalid/b',
+        expires_at: new Date(now + 60000).toISOString(),
+        version: 2,
+      });
+      await pending;
+      expect(api.request).toHaveBeenCalledTimes(1);
+      expect(api.request).toHaveBeenCalledWith('/reports/rep-b/document-links', 'POST', {
+        version: 2,
+      });
+      expect(store.documentLink()).toEqual(linkB);
+    });
+    it('a failed open leaves no link', async () => {
+      liveReports();
+      store.documentLink.set(linkA);
+      api.request.mockRejectedValueOnce(new WebsiteError('network', 'Connection interrupted.'));
+      await store.openReport(reportB);
+      expect(store.documentLink()).toBeNull();
+    });
+    it('a link for another version is refused', async () => {
+      liveReports();
+      api.request.mockResolvedValueOnce({
+        source: 'https://files.example.invalid/b',
+        expires_at: new Date(now + 60000).toISOString(),
+        version: 1,
+      });
+      await store.openReport(reportB);
+      expect(store.documentLink()).toBeNull();
+      expect(store.error()).toBe('This report changed. Please refresh your reports and try again.');
+    });
+    it('logs a view only when the customer opens the matching, unexpired link', () => {
+      liveReports();
+      api.request.mockResolvedValue(undefined);
+      store.documentLink.set(linkB);
+      const ok = new Event('click', { cancelable: true });
+      store.viewDocument(ok, reportB);
+      expect(ok.defaultPrevented).toBe(false);
+      expect(api.request).toHaveBeenCalledWith('/reports/rep-b/access-log', 'POST', {
+        kind: 'viewed',
+        version: 2,
+      });
+      api.request.mockClear();
+      const other = new Event('click', { cancelable: true });
+      store.viewDocument(other, reportA);
+      expect(other.defaultPrevented).toBe(true);
+      store.documentLink.set(linkB);
+      const oldVersion = new Event('click', { cancelable: true });
+      store.viewDocument(oldVersion, { ...reportB, version: 1 });
+      expect(oldVersion.defaultPrevented).toBe(true);
+      expect(api.request).not.toHaveBeenCalled();
+    });
+    it('expired report links are blocked before navigation and log nothing', () => {
+      liveReports();
+      store.documentLink.set({ ...linkB, expiresAt: now - 1 });
+      const event = new Event('click', { cancelable: true });
+      store.viewDocument(event, reportB);
+      expect(event.defaultPrevented).toBe(true);
+      expect(store.documentLink()).toBeNull();
+      expect(store.error()).toBe('Your report link has expired. Request a fresh link.');
+      expect(api.request).not.toHaveBeenCalled();
+    });
+    it('reportsState follows the reports request and a reload drops the old link', async () => {
+      liveReports();
+      store.documentLink.set(linkB);
+      let answer!: (value: unknown) => void;
+      api.request.mockReturnValueOnce(new Promise((r) => (answer = r)));
+      const pending = store.loadReports();
+      expect(store.reportsState()).toBe('loading');
+      expect(store.documentLink()).toBeNull();
+      answer([reportA]);
+      await pending;
+      expect(store.reportsState()).toBe('loaded');
+      api.request.mockRejectedValueOnce(new WebsiteError('network', 'Connection interrupted.'));
+      await store.loadReports();
+      expect(store.reportsState()).toBe('failed');
+    });
+  });
+  it('a blocked or closed account loses every cached private record (S2)', async () => {
+    liveCheckout();
+    store.orders.set([order]);
+    store.reports.set([
+      { id: 'rep-a', patient_first_name: 'Asha', test_name: 'CBC', status: 'ready', version: 1 },
+    ]);
+    store.people.set([{ id: 'p-1', name: 'Asha', relation: 'mother' }]);
+    store.addresses.set([
+      { id: 'address-a', type: 'home', house: 'Test', area: 'Test', pincode: '560068' },
+    ]);
+    const ok = await store.run(async () => {
+      throw new WebsiteError(
+        'account_closed',
+        'This account is not available. Please contact Forum Labs support.',
+      );
+    });
+    expect(ok).toBe(false);
+    expect(store.orders()).toEqual([]);
+    expect(store.reports()).toEqual([]);
     expect(store.documentLink()).toBeNull();
+    expect(store.profile()).toBeNull();
+    expect(store.people()).toEqual([]);
+    expect(store.addresses()).toEqual([]);
+    expect(store.lines()).toEqual([]);
+    expect(store.error()).toBe('This account is not available. Please contact Forum Labs support.');
+  });
+  it('sign out asks the API to sign out and revoke the session (S3)', () => {
+    liveCheckout();
+    store.signOut();
+    expect(api.signOut).toHaveBeenCalledTimes(1);
   });
   it('session expiry clears private data while the application remains open', () => {
     liveCheckout();
@@ -561,14 +726,14 @@ describe('Customer website booking boundaries', () => {
 
     it('deleteFamily and deleteAddress handle removed and blocked_by_active_booking cleanly', async () => {
       liveCheckout();
-      store.addresses.set([{ id: 'address-a', type: 'home', house: '12', area: 'Test', pincode: '560068' }]);
+      store.addresses.set([
+        { id: 'address-a', type: 'home', house: '12', area: 'Test', pincode: '560068' },
+      ]);
       api.request.mockResolvedValueOnce({ kind: 'blocked_by_active_booking' });
       expect(await store.deleteFamily('fam-1')).toBe(false);
       expect(store.error()).toContain('active booking');
 
-      api.request
-        .mockResolvedValueOnce({ kind: 'removed' })
-        .mockResolvedValueOnce([]);
+      api.request.mockResolvedValueOnce({ kind: 'removed' }).mockResolvedValueOnce([]);
       expect(await store.deleteAddress('address-a')).toBe(true);
       expect(store.address()).toBeNull();
     });
@@ -679,8 +844,9 @@ describe('Customer website booking boundaries', () => {
     }
     const noEmail = () => ({ id: 'owner-a', name: 'Test', relation: 'self' });
     const meCalls = () =>
-      api.request.mock.calls.filter(([path, method]) => path === '/me' && (method ?? 'GET') === 'GET')
-        .length;
+      api.request.mock.calls.filter(
+        ([path, method]) => path === '/me' && (method ?? 'GET') === 'GET',
+      ).length;
     async function reachReview() {
       store.step.set(CHECKOUT_STEP.slot);
       return store.next();
@@ -697,7 +863,12 @@ describe('Customer website booking boundaries', () => {
     }
     it('never asks a customer whose profile already has an email, and does not read the profile', async () => {
       liveCheckout();
-      store.profile.set({ id: 'owner-a', name: 'Test', relation: 'self', email: 'me@example.test' } as never);
+      store.profile.set({
+        id: 'owner-a',
+        name: 'Test',
+        relation: 'self',
+        email: 'me@example.test',
+      } as never);
       answerByPath(checkoutAnswers(noEmail));
       expect(await reachReview()).toBe(true);
       expect(store.step()).toBe(CHECKOUT_STEP.review);
@@ -739,7 +910,9 @@ describe('Customer website booking boundaries', () => {
       expect(store.emailStep()).toBe(true);
       api.request.mockResolvedValueOnce({ ...noEmail(), email: 'me@example.test' });
       expect(await store.saveCheckoutEmail('  me@example.test ')).toBe('saved');
-      expect(api.request.mock.calls).toEqual([['/me/details', 'PATCH', { email: 'me@example.test' }]]);
+      expect(api.request.mock.calls).toEqual([
+        ['/me/details', 'PATCH', { email: 'me@example.test' }],
+      ]);
       expect(store.profile()?.email).toBe('me@example.test');
       expect(store.emailStep()).toBe(false);
       expect(store.busy()).toBe(false);

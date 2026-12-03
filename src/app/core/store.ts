@@ -9,7 +9,7 @@ import {
   effect,
   untracked,
 } from '@angular/core';
-import { SafeSignInReturn, WebsiteApi, WebsiteError } from './api';
+import { SafeSignInReturn, WebsiteApi, WebsiteError, isAccountUnavailable } from './api';
 import {
   Address,
   Category,
@@ -48,6 +48,16 @@ interface Outcome {
   current?: Quote;
   reason?: { kind: string };
 }
+/** A short-lived report PDF link, bound to the one report, version and patient it was made for (audit I3). */
+export interface ReportLink {
+  url: string;
+  expiresAt: number;
+  reportId: string;
+  version: number;
+  patientFirstName: string;
+  testName: string;
+}
+export type ReportsState = 'idle' | 'loading' | 'loaded' | 'failed';
 interface Profile extends Person {
   email?: string;
   phone?: string;
@@ -127,13 +137,17 @@ export class WebsiteStore {
   readonly needsFasting = computed(() => {
     const preparation = this.snapshot()?.preparation;
     if (preparation) return preparation.fasting_required === true;
-    return this.lines().some((line) => this.items().find((item) => item.id === line.item_id)?.fasting_required === true);
+    return this.lines().some(
+      (line) => this.items().find((item) => item.id === line.item_id)?.fasting_required === true,
+    );
   });
   /** The preparation acknowledgement is needed only for a fasting booking. */
   private readonly preparationDone = computed(() => !this.needsFasting() || this.preparationRead());
   readonly orders = signal<Order[]>([]);
   readonly reports = signal<Report[]>([]);
-  readonly documentLink = signal<{ url: string; expiresAt: number } | null>(null);
+  readonly documentLink = signal<ReportLink | null>(null);
+  /** Whether the reports list is loading, loaded, or failed to load (audit I9). */
+  readonly reportsState = signal<ReportsState>('idle');
   readonly confirmed = signal<Order | null>(null);
   readonly previewComplete = signal(false);
   readonly demoSignedIn = signal(false);
@@ -197,6 +211,7 @@ export class WebsiteStore {
     this.orders.set([]);
     this.reports.set([]);
     this.documentLink.set(null);
+    this.reportsState.set('idle');
     this.confirmed.set(null);
     this.paymentOrder.set(null);
     this.initialPayuFeedback.set(null);
@@ -219,6 +234,11 @@ export class WebsiteStore {
       await action();
       return true;
     } catch (e) {
+      if (isAccountUnavailable(e)) {
+        // A blocked or closed account keeps nothing private on screen (audit S2).
+        this.clearPrivateState();
+        this.demoSignedIn.set(false);
+      }
       this.errorFields.set(e instanceof WebsiteError ? e.fields : []);
       this.error.set(
         e instanceof WebsiteError
@@ -419,7 +439,9 @@ export class WebsiteStore {
     this.quote.set(quote);
     this.priceChanged.set(s.quote?.kind === 'quote_price_changed');
     if (s.dropped_coupon?.code) {
-      this.message.set(`Coupon ${s.dropped_coupon.code} was removed because cart conditions changed.`);
+      this.message.set(
+        `Coupon ${s.dropped_coupon.code} was removed because cart conditions changed.`,
+      );
     }
   }
   private async cartResult(result: Outcome): Promise<void> {
@@ -609,7 +631,8 @@ export class WebsiteStore {
   }
   signOut(): void {
     if (this.busy()) return;
-    this.api.clearSession();
+    // Signs out at once and asks Supabase to revoke this session (audit S3).
+    this.api.signOut();
     this.demoSignedIn.set(false);
     this.profile.set(null);
     this.people.set([]);
@@ -622,6 +645,7 @@ export class WebsiteStore {
     this.orders.set([]);
     this.reports.set([]);
     this.documentLink.set(null);
+    this.reportsState.set('idle');
     this.confirmed.set(null);
     this.paymentOrder.set(null);
     this.initialPayuFeedback.set(null);
@@ -864,7 +888,8 @@ export class WebsiteStore {
         coupon_inactive: 'This coupon is not active right now.',
         coupon_already_used: 'You have already used this coupon.',
         coupon_limit_reached: 'This coupon has reached its redemption limit.',
-        coupon_min_subtotal: 'Your cart total is below the minimum amount required for this coupon.',
+        coupon_min_subtotal:
+          'Your cart total is below the minimum amount required for this coupon.',
         coupon_not_applicable: 'This coupon does not apply to the items in your cart.',
       };
       const reasonKind = r.reason?.kind ?? '';
@@ -1142,7 +1167,13 @@ export class WebsiteStore {
     orderId: string,
   ): Promise<Pick<Order, 'refund' | 'status' | 'payment_status'> | null> {
     const result = await this.paymentBooking(orderId);
-    return result && { refund: result.refund, status: result.status, payment_status: result.payment_status };
+    return (
+      result && {
+        refund: result.refund,
+        status: result.status,
+        payment_status: result.payment_status,
+      }
+    );
   }
 
   /** The signed-in owner's booking behind a payment, for the result page; null for anyone else. */
@@ -1215,38 +1246,74 @@ export class WebsiteStore {
     });
   }
   async loadReports(): Promise<void> {
-    await this.run(async () => {
+    const ok = await this.run(async () => {
+      this.documentLink.set(null);
+      this.reportsState.set('loading');
       if (this.preview()) {
         this.reports.set([]);
-        this.documentLink.set(null);
+        this.reportsState.set('loaded');
         return;
       }
       this.reports.set(await this.api.request<Report[]>('/reports'));
+      this.reportsState.set('loaded');
     });
+    if (!ok && this.reportsState() === 'loading') this.reportsState.set('failed');
   }
+  /** Asks for a short-lived link to the displayed version of [report]; the view is logged only on click. */
   async openReport(report: Report): Promise<void> {
     await this.run(async () => {
+      // An earlier link (maybe another family member's report) goes before anything else (audit I3).
+      this.documentLink.set(null);
       if (this.preview()) return;
       const link = await this.api.request<{ source: string; expires_at: string; version: number }>(
         '/reports/' + encodeURIComponent(report.id) + '/document-links',
         'POST',
+        { version: report.version },
       );
       const u = new URL(link.source);
       if (u.protocol !== 'https:' || !(Date.parse(link.expires_at) > this.clock.now()))
         throw new WebsiteError('link', 'The report link has expired. Please try again.');
-      await this.api.request('/reports/' + encodeURIComponent(report.id) + '/access-log', 'POST', {
-        kind: 'viewed',
-        version: link.version,
+      if (link.version !== report.version)
+        throw new WebsiteError(
+          'link',
+          'This report changed. Please refresh your reports and try again.',
+        );
+      this.documentLink.set({
+        url: u.toString(),
+        expiresAt: Date.parse(link.expires_at),
+        reportId: report.id,
+        version: report.version,
+        patientFirstName: report.patient_first_name,
+        testName: report.test_name,
       });
-      this.documentLink.set({ url: u.toString(), expiresAt: Date.parse(link.expires_at) });
     });
   }
-  checkDocument(event: Event): void {
+  /**
+   * The customer clicked 'View PDF' for [report]. Only a matching, unexpired link may open; then the view is
+   * logged for that report and version (audit S4), fire-and-forget.
+   */
+  viewDocument(event: Event, report: Report): void {
     const link = this.documentLink();
-    if (!link || link.expiresAt <= this.clock.now()) {
+    if (!link || link.reportId !== report.id || link.version !== report.version) {
+      event.preventDefault();
+      this.documentLink.set(null);
+      return;
+    }
+    if (link.expiresAt <= this.clock.now()) {
       event.preventDefault();
       this.documentLink.set(null);
       this.error.set('Your report link has expired. Request a fresh link.');
+      return;
+    }
+    try {
+      void Promise.resolve(
+        this.api.request('/reports/' + encodeURIComponent(link.reportId) + '/access-log', 'POST', {
+          kind: 'viewed',
+          version: link.version,
+        }),
+      ).catch(() => undefined);
+    } catch {
+      /* logging a view never blocks opening the report */
     }
   }
   private patchProfile(
@@ -1414,9 +1481,7 @@ export class WebsiteStore {
       this.api.request<unknown>('/me/notification-preferences', 'PUT', { channel, enabled }),
     );
   }
-  private async preferenceRequest(
-    send: () => Promise<unknown>,
-  ): Promise<NotificationPreferences> {
+  private async preferenceRequest(send: () => Promise<unknown>): Promise<NotificationPreferences> {
     const signedOut = () => new WebsiteError('sign_in', 'Please sign in again to continue.');
     if (!this.signedIn()) throw signedOut();
     const owner = this.profile()?.id ?? null;
@@ -1432,10 +1497,7 @@ export class WebsiteStore {
   async requestServiceAlert(pincode: string): Promise<boolean> {
     if (this.preview() || !this.signedIn()) return false;
     return this.run(async () => {
-      await this.api.request(
-        '/serviceability/' + encodeURIComponent(pincode) + '/alert',
-        'PUT',
-      );
+      await this.api.request('/serviceability/' + encodeURIComponent(pincode) + '/alert', 'PUT');
       this.message.set(`We’ll notify you when home collection opens in ${pincode}.`);
     });
   }

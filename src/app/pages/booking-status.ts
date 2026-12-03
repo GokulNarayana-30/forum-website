@@ -18,6 +18,11 @@ import { WebsiteApi, WebsiteError } from '../core/api';
 import { WebsiteClock } from '../core/clock';
 import { PaymentStatus } from './payment-status';
 import {
+  BookingReschedule,
+  RESCHEDULE_LIMIT_MESSAGE,
+  isUncertainAnswer,
+} from './booking-reschedule';
+import {
   CUSTOMER_CANCEL_REASONS,
   Order,
   cancelReasonLabel,
@@ -31,11 +36,13 @@ interface Tracking {
   events: { kind: string; at: string; reason_code?: string | null }[];
   refund?: Order['refund'];
   refund_timeline?: string | null;
+  /** What the server allows on this booking now (allowed, after_cutoff, not_available, ...). */
+  actions?: { cancel?: string; reschedule?: string; recollection?: string };
 }
 
 @Component({
   selector: 'forum-booking-status',
-  imports: [FormsModule, RouterLink, PaymentStatus],
+  imports: [FormsModule, RouterLink, PaymentStatus, BookingReschedule],
   template: `<section class="panel" aria-label="Booking status" [attr.aria-busy]="loading()">
     <h2 #heading tabindex="-1">{{ order().booking_ref }} · Status</h2>
     @if (onlinePending()) {
@@ -57,7 +64,11 @@ interface Tracking {
     <p>Collection: {{ instant(order().slot_starts_at) }}</p>
     @if (order().address; as addr) {
       <p class="hint">
-        Address: {{ addr.house }}@if (addr.street) {, {{ addr.street }}}, {{ addr.area }} ·
+        Address: {{ addr.house }}
+        @if (addr.street) {
+          , {{ addr.street }}
+        }
+        , {{ addr.area }} ·
         {{ addr.pincode }}
       </p>
     }
@@ -114,13 +125,26 @@ interface Tracking {
     }
 
     <div class="booking-status-actions">
-      @if (canDownloadReceipt()) {
+      @if (rescheduling()) {
+        <forum-booking-reschedule
+          [orderId]="order().id"
+          (closed)="rescheduling.set(false)"
+          (rescheduled)="onRescheduled($event)"
+        />
+      } @else if (canReschedule()) {
         <button
           class="button outline"
           type="button"
           [disabled]="acting()"
-          (click)="loadReceipt()"
+          (click)="startReschedule()"
         >
+          Reschedule booking
+        </button>
+      } @else if (rescheduleLimitReached()) {
+        <p class="hint">{{ rescheduleLimitMessage }}</p>
+      }
+      @if (canDownloadReceipt()) {
+        <button class="button outline" type="button" [disabled]="acting()" (click)="loadReceipt()">
           {{ acting() ? 'Loading…' : 'Get receipt' }}
         </button>
       }
@@ -160,7 +184,7 @@ interface Tracking {
             class="button outline"
             type="button"
             [disabled]="acting()"
-            (click)="confirmingCancel.set(true); actionError.set('')"
+            (click)="confirmingCancel.set(true); rescheduling.set(false); actionError.set('')"
           >
             Cancel booking
           </button>
@@ -234,6 +258,7 @@ interface Tracking {
 export class BookingStatus {
   readonly order = input.required<Order>();
   readonly cancelled = output<void>();
+  readonly rescheduled = output<void>();
   private readonly api = inject(WebsiteApi);
   private readonly clock = inject(WebsiteClock);
   private readonly heading = viewChild<ElementRef<HTMLHeadingElement>>('heading');
@@ -244,6 +269,8 @@ export class BookingStatus {
   protected readonly actionError = signal('');
   protected readonly actionMessage = signal('');
   protected readonly confirmingCancel = signal(false);
+  protected readonly rescheduling = signal(false);
+  protected readonly rescheduleLimitMessage = RESCHEDULE_LIMIT_MESSAGE;
   protected readonly cancelReason = signal('');
   protected readonly receiptLink = signal<{ url: string; expiresAt: number } | null>(null);
   protected readonly cancelReasons = CUSTOMER_CANCEL_REASONS;
@@ -271,6 +298,13 @@ export class BookingStatus {
       'collection_failed',
     ].includes(o.status);
   });
+  /** Eligibility is the server's tracking answer; the server checks it again on the reschedule call (audit M1). */
+  protected readonly canReschedule = computed(
+    () => !this.onlinePending() && this.tracking()?.actions?.reschedule === 'allowed',
+  );
+  protected readonly rescheduleLimitReached = computed(
+    () => this.tracking()?.actions?.reschedule === 'limit_reached',
+  );
   protected readonly canDownloadReceipt = computed(() => {
     const o = this.order();
     return (
@@ -286,8 +320,16 @@ export class BookingStatus {
   private sequence = 0;
 
   protected patientNames(): string {
-    return this.order().patients.map((p) => p.first_name || 'Me').join(', ');
+    return this.order()
+      .patients.map((p) => p.first_name || 'Me')
+      .join(', ');
   }
+
+  /**
+   * The cancellation in progress: the same order and reason reuse one Idempotency-Key until the server gives a
+   * definite answer, so a retry after a lost reply cannot be taken as a new request (audit I6).
+   */
+  private cancelAttempt: { orderId: string; reason: string; key: string } | null = null;
 
   protected async submitCancel(): Promise<void> {
     const reason = this.cancelReason();
@@ -295,15 +337,22 @@ export class BookingStatus {
     this.acting.set(true);
     this.actionError.set('');
     this.actionMessage.set('');
+    const orderId = this.order().id;
+    const previous = this.cancelAttempt;
+    const key =
+      previous && previous.orderId === orderId && previous.reason === reason
+        ? previous.key
+        : 'can_' + crypto.randomUUID().replaceAll('-', '');
+    this.cancelAttempt = { orderId, reason, key };
     try {
-      const orderId = this.order().id;
-      const key = 'can_' + crypto.randomUUID().replaceAll('-', '');
       const res = await this.api.request<{ kind?: string }>(
         '/orders/' + encodeURIComponent(orderId) + '/cancellation',
         'POST',
         { reason_code: reason },
         key,
       );
+      // Any 2xx answer is definite.
+      this.cancelAttempt = null;
       if (res?.kind && res.kind.includes('not_allowed')) {
         this.actionError.set('This booking can no longer be cancelled online. Contact support.');
         return;
@@ -314,12 +363,44 @@ export class BookingStatus {
       await this.load(orderId);
       this.cancelled.emit();
     } catch (err) {
-      this.actionError.set(
-        err instanceof WebsiteError ? err.message : 'Could not cancel booking. Please try again.',
-      );
+      if (!isUncertainAnswer(err)) {
+        this.cancelAttempt = null;
+        this.actionError.set(
+          err instanceof WebsiteError ? err.message : 'Could not cancel booking. Please try again.',
+        );
+        return;
+      }
+      // The answer was lost or unclear: read the booking again to show what really happened.
+      await this.load(orderId);
+      if (this.tracking()?.events.some((e) => e.kind === 'cancelled')) {
+        this.cancelAttempt = null;
+        this.confirmingCancel.set(false);
+        this.cancelReason.set('');
+        this.actionMessage.set('Your booking has been cancelled.');
+        this.cancelled.emit();
+      } else {
+        this.actionError.set(
+          'We could not confirm the cancellation. Please check your connection and try again.',
+        );
+      }
     } finally {
       this.acting.set(false);
     }
+  }
+
+  protected startReschedule(): void {
+    this.rescheduling.set(true);
+    this.confirmingCancel.set(false);
+    this.actionError.set('');
+    this.actionMessage.set('');
+  }
+
+  protected async onRescheduled(startsAt: string): Promise<void> {
+    this.rescheduling.set(false);
+    this.actionError.set('');
+    this.actionMessage.set('Booking rescheduled to ' + instant(startsAt) + '.');
+    await this.load(this.order().id);
+    this.rescheduled.emit();
   }
 
   protected async loadReceipt(): Promise<void> {

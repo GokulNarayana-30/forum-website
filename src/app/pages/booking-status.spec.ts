@@ -1,12 +1,21 @@
 import { TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
+import { By } from '@angular/platform-browser';
+import { Component, input, signal } from '@angular/core';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { WebsiteApi, WebsiteError } from '../core/api';
 import { WebsiteStore } from '../core/store';
-import { Order } from '../core/models';
+import { Order, instant } from '../core/models';
+import { BookingReschedule } from './booking-reschedule';
 import { BookingStatus } from './booking-status';
 import { Journey } from './journey';
+import { PaymentStatus } from './payment-status';
+
+/** Stands in for the payment panel, which needs the whole website store. */
+@Component({ selector: 'forum-payment-status', template: '' })
+class PaymentStatusStub {
+  readonly orderId = input<string>();
+}
 
 const order: Order = {
   id: 'sample-order',
@@ -167,6 +176,186 @@ describe('Booking status feedback', () => {
     expect(fixture.nativeElement.textContent).toContain('cancelled');
   });
 
+  describe('cancellation retries (I6)', () => {
+    const buttonWith = (fixture: any, text: string) =>
+      Array.from(fixture.nativeElement.querySelectorAll('button')).find((b: any) =>
+        b.textContent?.includes(text),
+      ) as HTMLButtonElement | undefined;
+    async function cancelWith(fixture: any, reason: string) {
+      if (!buttonWith(fixture, 'Confirm cancellation')) {
+        buttonWith(fixture, 'Cancel booking')!.click();
+        fixture.detectChanges();
+      }
+      const select = fixture.nativeElement.querySelector('select') as HTMLSelectElement;
+      select.value = reason;
+      select.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      buttonWith(fixture, 'Confirm cancellation')!.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+    const cancelKeys = () =>
+      request.mock.calls.filter((c) => String(c[0]).endsWith('/cancellation')).map((c) => c[3]);
+
+    it('a lost answer is checked by reloading, and a server-side cancel is shown as cancelled', async () => {
+      request
+        .mockResolvedValueOnce(history())
+        .mockRejectedValueOnce(new WebsiteError('network', 'Connection interrupted.'))
+        .mockResolvedValueOnce({
+          order_id: order.id,
+          events: [{ kind: 'cancelled', at: '2026-11-03T03:10:00Z' }],
+        });
+      const fixture = await render();
+      const cancelled = vi.fn();
+      fixture.componentInstance.cancelled.subscribe(cancelled);
+      await cancelWith(fixture, 'changed_plans');
+      expect(request).toHaveBeenNthCalledWith(3, '/orders/sample-order/tracking');
+      expect(fixture.nativeElement.textContent).toContain('Your booking has been cancelled.');
+      expect(cancelled).toHaveBeenCalledTimes(1);
+    });
+
+    it('an unconfirmed cancel keeps the same key for the same reason and a new key for another', async () => {
+      request
+        .mockResolvedValueOnce(history())
+        .mockRejectedValueOnce(new WebsiteError('network', 'Connection interrupted.'))
+        .mockResolvedValueOnce(history())
+        .mockRejectedValueOnce(new WebsiteError('http_503', 'Server busy.'))
+        .mockResolvedValueOnce(history())
+        .mockRejectedValueOnce(new WebsiteError('network', 'Connection interrupted.'))
+        .mockResolvedValueOnce(history());
+      const fixture = await render();
+      await cancelWith(fixture, 'changed_plans');
+      expect(fixture.nativeElement.textContent).toContain(
+        'We could not confirm the cancellation. Please check your connection and try again.',
+      );
+      await cancelWith(fixture, 'changed_plans');
+      await cancelWith(fixture, 'booked_by_mistake');
+      const keys = cancelKeys();
+      expect(keys).toHaveLength(3);
+      expect(keys[0]).toMatch(/^can_/);
+      expect(keys[1]).toBe(keys[0]);
+      expect(keys[2]).not.toBe(keys[0]);
+    });
+
+    it('a definite answer ends the attempt, so the next cancel gets a new key', async () => {
+      request
+        .mockResolvedValueOnce(history())
+        .mockResolvedValueOnce({ kind: 'cancellation_not_allowed' })
+        .mockRejectedValueOnce(new WebsiteError('http_404', 'Not found.'))
+        .mockResolvedValueOnce({ kind: 'order_cancelled' })
+        .mockResolvedValueOnce(history());
+      const fixture = await render();
+      await cancelWith(fixture, 'changed_plans');
+      await cancelWith(fixture, 'changed_plans');
+      await cancelWith(fixture, 'changed_plans');
+      const keys = cancelKeys();
+      expect(keys).toHaveLength(3);
+      expect(new Set(keys).size).toBe(3);
+    });
+  });
+
+  describe('rescheduling from booking details (M1)', () => {
+    const LIMIT =
+      'This booking has already been moved as many times as allowed. Please contact support to change it again.';
+    const withActions = (reschedule?: string) => ({
+      ...history(),
+      ...(reschedule
+        ? { actions: { cancel: 'allowed', reschedule, recollection: 'not_available' } }
+        : {}),
+    });
+    const buttonWith = (fixture: any, text: string) =>
+      Array.from(fixture.nativeElement.querySelectorAll('button')).find((b: any) =>
+        b.textContent?.includes(text),
+      ) as HTMLButtonElement | undefined;
+    function route(tracking: unknown) {
+      request.mockImplementation(async (path: string) => {
+        if (path.endsWith('/tracking')) return tracking;
+        return new Promise(() => {});
+      });
+    }
+
+    it('offers Reschedule booking only when the server allows it', async () => {
+      route(withActions('allowed'));
+      expect(buttonWith(await render(), 'Reschedule booking')).toBeDefined();
+    });
+
+    it.each(['after_cutoff', 'not_confirmed', undefined])(
+      'offers no Reschedule booking when the server says %s',
+      async (reschedule) => {
+        route(withActions(reschedule));
+        const fixture = await render();
+        expect(buttonWith(fixture, 'Reschedule booking')).toBeUndefined();
+        expect(fixture.nativeElement.textContent).not.toContain(LIMIT);
+      },
+    );
+
+    it('explains the limit instead of offering the button', async () => {
+      route(withActions('limit_reached'));
+      const fixture = await render();
+      expect(buttonWith(fixture, 'Reschedule booking')).toBeUndefined();
+      expect(fixture.nativeElement.textContent).toContain(LIMIT);
+    });
+
+    it('offers no Reschedule booking while an online payment is pending', async () => {
+      route(withActions('allowed'));
+      TestBed.overrideComponent(BookingStatus, {
+        remove: { imports: [PaymentStatus] },
+        add: { imports: [PaymentStatusStub] },
+      });
+      const fixture = await render({ ...order, payment_status: 'payment_pending' });
+      expect(buttonWith(fixture, 'Reschedule booking')).toBeUndefined();
+    });
+
+    it('opens the reschedule panel, and a new time closes it, reloads updates and says so', async () => {
+      route(withActions('allowed'));
+      const fixture = await render();
+      const rescheduled = vi.fn();
+      fixture.componentInstance.rescheduled.subscribe(rescheduled);
+      buttonWith(fixture, 'Cancel booking')!.click();
+      fixture.detectChanges();
+      expect(buttonWith(fixture, 'Confirm cancellation')).toBeDefined();
+
+      buttonWith(fixture, 'Reschedule booking')!.click();
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('forum-booking-reschedule')).not.toBeNull();
+      expect(buttonWith(fixture, 'Confirm cancellation')).toBeUndefined();
+      expect(buttonWith(fixture, 'Reschedule booking')).toBeUndefined();
+
+      const trackingReads = () =>
+        request.mock.calls.filter((c) => String(c[0]).endsWith('/tracking')).length;
+      const before = trackingReads();
+      const child = fixture.debugElement.query(By.directive(BookingReschedule))
+        .componentInstance as BookingReschedule;
+      child.rescheduled.emit('2026-11-03T04:30:00Z');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await new Promise((resolve) => setTimeout(resolve));
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.querySelector('forum-booking-reschedule')).toBeNull();
+      expect(trackingReads()).toBe(before + 1);
+      expect(fixture.nativeElement.textContent).toContain(
+        'Booking rescheduled to ' + instant('2026-11-03T04:30:00Z'),
+      );
+      expect(rescheduled).toHaveBeenCalledTimes(1);
+    });
+
+    it('Keep current time closes the reschedule panel', async () => {
+      route(withActions('allowed'));
+      const fixture = await render();
+      buttonWith(fixture, 'Reschedule booking')!.click();
+      fixture.detectChanges();
+      const child = fixture.debugElement.query(By.directive(BookingReschedule))
+        .componentInstance as BookingReschedule;
+      child.closed.emit();
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('forum-booking-reschedule')).toBeNull();
+      expect(buttonWith(fixture, 'Reschedule booking')).toBeDefined();
+    });
+  });
+
   it('requests a short-lived HTTPS receipt link for paid/collected orders', async () => {
     request.mockResolvedValueOnce(history()).mockResolvedValueOnce({
       source: 'https://files.example.invalid/receipt.pdf',
@@ -232,5 +421,41 @@ describe('My bookings status button', () => {
     signedIn.set(true);
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('forum-booking-status')).toBeNull();
+  });
+
+  it('a rescheduled booking reloads My bookings so the card shows the new time (M1)', async () => {
+    const loadOrders = vi.fn();
+    TestBed.configureTestingModule({
+      imports: [Journey],
+      providers: [
+        provideRouter([]),
+        {
+          provide: ActivatedRoute,
+          useValue: { data: of({ view: 'bookings' }), queryParamMap: of(convertToParamMap({})) },
+        },
+        { provide: WebsiteApi, useValue: { request: vi.fn().mockResolvedValue(history()) } },
+        {
+          provide: WebsiteStore,
+          useValue: {
+            ready: signal(false),
+            signedIn: signal(true),
+            busy: signal(false),
+            preview: signal(false),
+            orders: signal([order]),
+            loadOrders,
+          },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(Journey);
+    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('.booking-card button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const status = fixture.debugElement.query(By.directive(BookingStatus))
+      .componentInstance as BookingStatus;
+    status.rescheduled.emit();
+    expect(loadOrders).toHaveBeenCalledTimes(1);
   });
 });

@@ -44,7 +44,13 @@ const SESSION_KEY = 'forum-web-session';
 // A token this close to its end is renewed first, so a request never leaves with one that expires mid-flight.
 const RENEW_MARGIN_MS = 30000;
 
-export const ALLOWED_SIGN_IN_RETURNS = ['/chat', '/cart', '/checkout', '/bookings'] as const;
+export const ALLOWED_SIGN_IN_RETURNS = [
+  '/chat',
+  '/cart',
+  '/checkout',
+  '/bookings',
+  '/reports',
+] as const;
 export type SafeSignInReturn = (typeof ALLOWED_SIGN_IN_RETURNS)[number];
 
 export function safeSignInReturn(next: string | null | undefined): SafeSignInReturn | null {
@@ -54,6 +60,23 @@ export function safeSignInReturn(next: string | null | undefined): SafeSignInRet
     ? (trimmed as SafeSignInReturn)
     : null;
 }
+
+/** What a blocked or closed account sees; the API's own text is never shown (audit S2). */
+export const ACCOUNT_UNAVAILABLE_MESSAGE =
+  'This account is not available. Please contact Forum Labs support.';
+/** True for the API's 403 answers that mean the account can no longer be used. */
+export function isAccountUnavailable(error: unknown): boolean {
+  return (
+    error instanceof WebsiteError &&
+    (error.code === 'account_blocked' || error.code === 'account_closed')
+  );
+}
+
+/**
+ * How a renewal ended. 'transient' (offline, 5xx, 429...) keeps the stored session; 'rejected' (400/401/403)
+ * erases it; 'stale' means the visitor signed out while it was running, so its answer was discarded.
+ */
+type RenewOutcome = 'none' | 'renewed' | 'rejected' | 'transient' | 'stale';
 
 interface StoredSession {
   access: string;
@@ -95,8 +118,14 @@ export class WebsiteApi {
   ): Promise<T> {
     if (this.config().mode !== 'live') throw new WebsiteError('preview');
     if (authenticated && (!this.token || Date.now() >= this.expiresAt - RENEW_MARGIN_MS)) {
-      await this.renewFromStore();
+      const outcome = await this.renewFromStore();
       if (!this.token || Date.now() >= this.expiresAt) {
+        // A temporary Auth problem keeps the stored session so a retry can still renew it (audit I7).
+        if (outcome === 'transient')
+          throw new WebsiteError(
+            'network',
+            'We could not reach the sign-in service. Please check your connection and try again.',
+          );
         this.clearSession();
         throw new WebsiteError('sign_in', 'Please sign in again to continue.');
       }
@@ -125,6 +154,18 @@ export class WebsiteApi {
     if (r.status === 401) {
       this.clearSession();
       throw new WebsiteError('sign_in', 'Please sign in again to continue.');
+    }
+    if (r.status === 403) {
+      // A blocked or closed account is signed out at once (audit S2); other 403s are unchanged.
+      const denied = (await r.json().catch(() => null)) as { code?: unknown } | null;
+      if (denied?.code === 'account_blocked' || denied?.code === 'account_closed') {
+        this.clearSession();
+        throw new WebsiteError(denied.code, ACCOUNT_UNAVAILABLE_MESSAGE);
+      }
+      throw new WebsiteError(
+        'http_403',
+        'The request was not accepted. Check your details or try again.',
+      );
     }
     // A response body can be read only once: a 422 is parsed here and reused below (AUDIT-11).
     const unprocessable =
@@ -357,11 +398,13 @@ export class WebsiteApi {
   /** Returns an active access token in live mode, renewing through the stored refresh token when needed. */
   async accessToken(options?: { forceRefresh?: boolean }): Promise<string | null> {
     if (this.config().mode !== 'live') return null;
+    let outcome: RenewOutcome | null = null;
     if (options?.forceRefresh || !this.token || Date.now() >= this.expiresAt - RENEW_MARGIN_MS) {
-      await this.renewFromStore();
+      outcome = await this.renewFromStore();
     }
     if (!this.token || Date.now() >= this.expiresAt) {
-      this.clearSession();
+      // A temporary Auth problem keeps the stored session for a later try (audit I7).
+      if (outcome !== 'transient') this.clearSession();
       return null;
     }
     return this.token;
@@ -379,7 +422,34 @@ export class WebsiteApi {
     await this.renewFromStore();
     return this.signedIn();
   }
+  /**
+   * Signs out of this tab at once, then asks Supabase to revoke this session's refresh token
+   * (scope=local, so the phone app stays signed in). Fire-and-forget: it never blocks or fails sign-out.
+   */
+  signOut(): void {
+    const token = this.token;
+    const c = this.config();
+    this.clearSession();
+    if (c.mode !== 'live' || !token) return;
+    try {
+      void Promise.resolve(
+        fetch(c.supabaseUrl + '/auth/v1/logout?scope=local', {
+          method: 'POST',
+          headers: { apikey: c.publishableKey, Authorization: `Bearer ${token}` },
+          credentials: 'omit',
+          cache: 'no-store',
+          referrerPolicy: 'no-referrer',
+          keepalive: true,
+        }),
+      ).catch(() => undefined);
+    } catch {
+      /* the local sign-out already happened */
+    }
+  }
+  /** Bumped on every sign-out, so a renewal started before it cannot save the session again (audit S3). */
+  private sessionGeneration = 0;
   clearSession(): void {
+    this.sessionGeneration++;
     this.token = null;
     this.expiresAt = 0;
     this.signedIn.set(false);
@@ -389,7 +459,7 @@ export class WebsiteApi {
       /* storage unavailable: nothing was kept */
     }
   }
-  private renewing: Promise<void> | null = null;
+  private renewing: Promise<RenewOutcome> | null = null;
   private adopt(access: string, expiresInSeconds: number, refresh?: string): void {
     this.token = access;
     this.expiresAt = Date.now() + expiresInSeconds * 1000;
@@ -425,14 +495,21 @@ export class WebsiteApi {
     return null;
   }
   /** Renews the kept session with its refresh token. One renewal at a time: the token is single-use. */
-  private renewFromStore(): Promise<void> {
-    this.renewing ??= this.renew().finally(() => (this.renewing = null));
+  private renewFromStore(): Promise<RenewOutcome> {
+    if (!this.renewing) {
+      const run: Promise<RenewOutcome> = this.renew().finally(() => {
+        // Only drop the shared renewal if it is still this one.
+        if (this.renewing === run) this.renewing = null;
+      });
+      this.renewing = run;
+    }
     return this.renewing;
   }
-  private async renew(): Promise<void> {
+  private async renew(): Promise<RenewOutcome> {
     const stored = this.readStored();
-    if (!stored) return;
+    if (!stored) return 'none';
     const c = this.config();
+    const generation = this.sessionGeneration;
     let r: Response;
     try {
       r = await fetch(c.supabaseUrl + '/auth/v1/token?grant_type=refresh_token', {
@@ -446,24 +523,32 @@ export class WebsiteApi {
       });
     } catch {
       // Offline or slow: keep the stored session so a later try can still renew it.
-      return;
+      return generation === this.sessionGeneration ? 'transient' : 'stale';
     }
+    if (generation !== this.sessionGeneration) return 'stale';
     if (!r.ok) {
-      // Supabase refused the refresh token (used, expired or revoked): the visitor must sign in again.
-      this.clearSession();
-      return;
+      if (r.status === 400 || r.status === 401 || r.status === 403) {
+        // Supabase refused the refresh token (used, expired or revoked): the visitor must sign in again.
+        this.clearSession();
+        return 'rejected';
+      }
+      // 5xx, 429 and the like are temporary: keep the stored session (audit I7).
+      return 'transient';
     }
+    type Renewed = { access_token?: string; expires_in?: number; refresh_token?: string };
+    let data: Renewed | null;
     try {
-      const data = (await r.json()) as {
-        access_token?: string;
-        expires_in?: number;
-        refresh_token?: string;
-      };
-      if (typeof data.access_token !== 'string' || !Number.isFinite(data.expires_in))
-        throw new Error('shape');
-      this.adopt(data.access_token, data.expires_in!, data.refresh_token ?? stored.refresh);
+      data = (await r.json()) as Renewed | null;
     } catch {
-      this.clearSession();
+      data = null;
     }
+    // Signed out while the answer was read: discard it, never save the session again (audit S3).
+    if (generation !== this.sessionGeneration) return 'stale';
+    if (!data || typeof data.access_token !== 'string' || !Number.isFinite(data.expires_in)) {
+      this.clearSession();
+      return 'rejected';
+    }
+    this.adopt(data.access_token, data.expires_in!, data.refresh_token ?? stored.refresh);
+    return 'renewed';
   }
 }

@@ -898,6 +898,7 @@
                 [id]="'booking-status-' + order.id"
                 [order]="order"
                 (cancelled)="store.loadOrders()"
+                (rescheduled)="store.loadOrders()"
               />
             }
           } @empty {
@@ -920,59 +921,7 @@
       <p class="lead">
         Released reports are available after sign-in. Discuss results with your clinician.
       </p>
-      @if (store.documentLink(); as link) {
-        <div class="notice-box">
-          <p>Your short-lived report link is ready.</p>
-          <a
-            class="button outline"
-            [href]="link.url"
-            target="_blank"
-            rel="noopener noreferrer"
-            (click)="store.checkDocument($event)"
-            >View PDF now ↗</a
-          >
-        </div>
-      }
-      @if (!store.signedIn()) {
-        <div class="empty-state">
-          <h2>Sign in to access your reports.</h2>
-          <a class="button" routerLink="/sign-in">Sign in →</a>
-        </div>
-      } @else {
-        <button class="text-link" [disabled]="store.busy()" (click)="store.loadReports()">
-          Refresh reports ↻
-        </button>
-        @for (report of store.reports(); track report.id) {
-          <article class="panel booking-card">
-            <div>
-              <span class="status">{{ report.status }}</span>
-              <h2>{{ report.test_name }}</h2>
-              <p>{{ report.patient_first_name }} · Version {{ report.version }}</p>
-              <p>{{ instant(report.released_at) }}</p>
-            </div>
-            @if (report.status === 'ready' || report.status === 'revised') {
-              <button
-                class="button outline"
-                [disabled]="store.busy()"
-                (click)="store.openReport(report)"
-              >
-                Open secure report ↗
-              </button>
-            } @else {
-              <p>Report is not released yet.</p>
-            }
-          </article>
-        } @empty {
-          <div class="empty-state">
-            <h2>
-              {{
-                store.preview() ? 'No patient reports in preview mode.' : 'No reports to show yet.'
-              }}
-            </h2>
-            <p>Your released lab reports will appear here.</p>
-          </div>
-        }
-      }
+      <forum-reports-list />
     }
     @case ('account') {
       <forum-account />

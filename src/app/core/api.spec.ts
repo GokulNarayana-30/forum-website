@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { WebsiteApi, authCallbackPath, isAuthCallback } from './api';
+import { WebsiteApi, authCallbackPath, isAuthCallback, safeSignInReturn } from './api';
 
 describe('Website network boundaries', () => {
   let api: WebsiteApi;
@@ -100,12 +100,18 @@ describe('Website network boundaries', () => {
         headers: { 'content-type': 'application/json' },
       });
     fakeFetch.mockResolvedValueOnce(unprocessable('payment_choice'));
-    await expect(
-      api.request('/orders', 'POST', {}, 'key-2', false),
-    ).rejects.toMatchObject({ code: 'payment_choice_unavailable' });
+    await expect(api.request('/orders', 'POST', {}, 'key-2', false)).rejects.toMatchObject({
+      code: 'payment_choice_unavailable',
+    });
     fakeFetch.mockResolvedValueOnce(unprocessable('email'));
     await expect(
-      api.request('/orders/1a2b3c4d-0000-4000-8000-000000000000/payu/attempts', 'POST', {}, 'key-3', false),
+      api.request(
+        '/orders/1a2b3c4d-0000-4000-8000-000000000000/payu/attempts',
+        'POST',
+        {},
+        'key-3',
+        false,
+      ),
     ).rejects.toMatchObject({ code: 'payu_email_required' });
   });
   it('a 422 without a field list has no field paths', async () => {
@@ -280,6 +286,128 @@ describe('Website network boundaries', () => {
     const calls = fakeFetch.mock.calls.length;
     await expect(api.request('/reports')).rejects.toMatchObject({ code: 'sign_in' });
     expect(fakeFetch).toHaveBeenCalledTimes(calls);
+  });
+  it('returns to /reports after sign-in and refuses anything near it (I8)', async () => {
+    expect(safeSignInReturn('/reports')).toBe('/reports');
+    expect(safeSignInReturn('/reports/x')).toBeNull();
+    live();
+    vi.stubGlobal('location', { ...window.location, assign: vi.fn() });
+    await api.signIn('/reports');
+    expect(JSON.parse(sessionStorage.getItem('forum-web-pkce')!).returnTo).toBe('/reports');
+    await api.signIn('/reports-evil');
+    expect(JSON.parse(sessionStorage.getItem('forum-web-pkce')!).returnTo).toBeUndefined();
+  });
+  const transientRefresh: [string, () => void][] = [
+    ['503', () => fakeFetch.mockResolvedValueOnce({ ok: false, status: 503 })],
+    ['429', () => fakeFetch.mockResolvedValueOnce({ ok: false, status: 429 })],
+    ['a network failure', () => fakeFetch.mockRejectedValueOnce(new Error('offline'))],
+  ];
+  it.each(transientRefresh)(
+    'a refresh call failing with %s keeps the session and asks to retry (I7)',
+    async (_label, fail) => {
+      live();
+      keepSession(Date.now() - 1000);
+      fail();
+      const page = freshPage();
+      await expect(page.request('/me')).rejects.toMatchObject({ code: 'network' });
+      expect(sessionStorage.getItem('forum-web-session')).not.toBeNull();
+      expect(
+        fakeFetch.mock.calls.filter((c) => String(c[0]).startsWith('https://api.example.invalid')),
+      ).toHaveLength(0);
+    },
+  );
+  it.each([400, 401])(
+    'a refresh call refused with %s signs the visitor out (I7)',
+    async (status) => {
+      live();
+      keepSession(Date.now() - 1000);
+      fakeFetch.mockResolvedValueOnce({ ok: false, status });
+      const page = freshPage();
+      await expect(page.request('/me')).rejects.toMatchObject({ code: 'sign_in' });
+      expect(sessionStorage.getItem('forum-web-session')).toBeNull();
+    },
+  );
+  it('accessToken after a temporary refresh failure returns null and keeps the session (I7)', async () => {
+    live();
+    keepSession(Date.now() - 1000);
+    fakeFetch.mockResolvedValueOnce({ ok: false, status: 503 });
+    const page = freshPage();
+    expect(await page.accessToken()).toBeNull();
+    expect(sessionStorage.getItem('forum-web-session')).not.toBeNull();
+  });
+  it('a renewal that finishes after sign-out cannot sign the visitor back in (S3)', async () => {
+    live();
+    keepSession(Date.now() - 1000);
+    let reply!: (value: unknown) => void;
+    fakeFetch.mockReturnValueOnce(new Promise((r) => (reply = r)));
+    const page = freshPage();
+    const pending = page.request('/me');
+    page.signOut();
+    reply({
+      ok: true,
+      status: 200,
+      json: async () => ({ access_token: 'late', expires_in: 3600, refresh_token: 'refresh-2' }),
+    });
+    await expect(pending).rejects.toMatchObject({ code: 'sign_in' });
+    expect(page.signedIn()).toBe(false);
+    expect(sessionStorage.getItem('forum-web-session')).toBeNull();
+  });
+  it('sign-out clears the session at once and revokes it at Supabase (S3)', async () => {
+    await finishSignIn({ refresh_token: 'refresh-1' });
+    fakeFetch.mockResolvedValueOnce({ ok: true, status: 204 });
+    api.signOut();
+    expect(api.signedIn()).toBe(false);
+    expect(sessionStorage.getItem('forum-web-session')).toBeNull();
+    const [url, init] = fakeFetch.mock.calls[1];
+    expect(url).toBe('https://auth.example.invalid/auth/v1/logout?scope=local');
+    expect(init.method).toBe('POST');
+    expect(init.headers.apikey).toBe('sb_publishable_example');
+    expect(init.headers.Authorization).toBe('Bearer test-access-token');
+    expect(init.credentials).toBe('omit');
+    expect(init.keepalive).toBe(true);
+    fakeFetch.mockClear();
+    api.signOut();
+    expect(fakeFetch).not.toHaveBeenCalled();
+  });
+  it('a failing logout call never breaks sign-out (S3)', async () => {
+    await finishSignIn();
+    fakeFetch.mockRejectedValueOnce(new Error('offline'));
+    expect(() => api.signOut()).not.toThrow();
+    await Promise.resolve();
+    expect(api.signedIn()).toBe(false);
+    await finishSignIn();
+    fakeFetch.mockImplementationOnce(() => {
+      throw new Error('boom');
+    });
+    expect(() => api.signOut()).not.toThrow();
+    expect(api.signedIn()).toBe(false);
+  });
+  it.each(['account_blocked', 'account_closed'])(
+    'a 403 %s signs the visitor out with a support message (S2)',
+    async (code) => {
+      await finishSignIn({ refresh_token: 'refresh-1' });
+      fakeFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ code, message: 'internal', details: {} }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await expect(api.request('/me')).rejects.toMatchObject({
+        code,
+        message: 'This account is not available. Please contact Forum Labs support.',
+      });
+      expect(api.signedIn()).toBe(false);
+      expect(sessionStorage.getItem('forum-web-session')).toBeNull();
+    },
+  );
+  it('an ordinary 403 keeps the session (S2)', async () => {
+    await finishSignIn({ refresh_token: 'refresh-1' });
+    fakeFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 'forbidden', message: 'x' }), { status: 403 }),
+    );
+    await expect(api.request('/me')).rejects.toMatchObject({ code: 'http_403' });
+    expect(api.signedIn()).toBe(true);
+    expect(sessionStorage.getItem('forum-web-session')).not.toBeNull();
   });
 });
 

@@ -41,6 +41,7 @@ import { OnlineOffDialog } from './online-off-dialog';
 import { CheckoutEmailStep } from './checkout-email-step';
 import { LegalDocument } from './legal-document';
 import { PRIVACY_POLICY, TERMS_OF_USE } from './legal-text';
+import { ReportsList } from './reports-list';
 @Component({
   selector: 'forum-journey',
   imports: [
@@ -54,6 +55,7 @@ import { PRIVACY_POLICY, TERMS_OF_USE } from './legal-text';
     OnlineOffDialog,
     CheckoutEmailStep,
     LegalDocument,
+    ReportsList,
   ],
   templateUrl: './journey.html',
   styleUrl: './journey.scss',
