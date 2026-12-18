@@ -23,6 +23,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # The lock file is written by npm 11 (forum dev machines); npm 10 from Node 22 reads it as out of sync.
+      - run: npm install -g npm@11.19.1
       - run: npm ci --ignore-scripts
       - name: Test
         run: npm test -- --watch=false
