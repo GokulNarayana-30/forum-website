@@ -529,6 +529,79 @@ describe('Customer account sections', () => {
       expect(root.querySelector('forum-email-verify-panel')).not.toBeNull();
       expect(root.textContent).toContain('We sent a 6-digit code to sample@example.invalid.');
     });
+    describe('the Verify your email prompt (quick 261217-s9v)', () => {
+      const ASK = 'Verify your email to get booking updates by email.';
+      function sendsCode() {
+        store.profile.set({ ...store.profile()!, email_verified: false });
+        store.resendEmailCode.mockImplementation(async () => {
+          store.profile.set({
+            ...store.profile()!,
+            pending_email: 'sample@example.invalid',
+            pending_email_expires_at: later,
+          });
+          return 'sent';
+        });
+      }
+      const promptButton = (root: HTMLElement) =>
+        root.querySelector<HTMLButtonElement>('forum-email-verify-prompt button');
+      async function settle(fixture: Awaited<ReturnType<typeof render>>) {
+        await fixture.whenStable();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.detectChanges();
+      }
+      it('starts the code once, opens and focuses the code panel, and goes away', async () => {
+        sendsCode();
+        const fixture = await render();
+        const root: HTMLElement = fixture.nativeElement;
+        expect(root.textContent).toContain(ASK);
+        promptButton(root)!.click();
+        await settle(fixture);
+        expect(store.resendEmailCode).toHaveBeenCalledTimes(1);
+        expect(root.querySelector('.verify-email forum-email-verify-panel')).not.toBeNull();
+        expect(document.activeElement).toBe(root.querySelector('.verify-email'));
+        expect(root.textContent).not.toContain(ASK);
+      });
+      it('from another section it goes to Personal details first', async () => {
+        sendsCode();
+        const fixture = await render();
+        const root: HTMLElement = fixture.nativeElement;
+        button(root, 'Family members').click();
+        fixture.detectChanges();
+        promptButton(root)!.click();
+        await settle(fixture);
+        expect(root.querySelector('#account-section-heading')?.textContent).toContain(
+          'Personal details',
+        );
+        expect(root.querySelector('forum-email-verify-panel')).not.toBeNull();
+        expect(store.resendEmailCode).toHaveBeenCalledTimes(1);
+      });
+      it('a code that could not be sent shows the message in the email row, not the prompt', async () => {
+        store.profile.set({ ...store.profile()!, email_verified: false });
+        store.resendEmailCode.mockResolvedValue('unavailable');
+        const fixture = await render();
+        const root: HTMLElement = fixture.nativeElement;
+        promptButton(root)!.click();
+        await settle(fixture);
+        expect(emailRow(root).textContent).toContain('We could not send a code right now.');
+        expect(root.textContent).not.toContain(ASK);
+      });
+      it('is hidden while a form is open, for a verified email and for a pending address', async () => {
+        const fixture = await render();
+        const root: HTMLElement = fixture.nativeElement;
+        expect(promptButton(root)).toBeNull(); // verified
+        store.profile.set({ ...store.profile()!, email_verified: false });
+        fixture.detectChanges();
+        expect(promptButton(root)).not.toBeNull();
+        button(root, 'Edit details').click();
+        fixture.detectChanges();
+        expect(promptButton(root)).toBeNull();
+        button(root, 'Cancel').click();
+        store.profile.set({ ...store.profile()!, pending_email: 'new@example.test' });
+        fixture.detectChanges();
+        expect(promptButton(root)).toBeNull();
+      });
+    });
     it('a pending address shows its own row with the panel under the current email', async () => {
       store.profile.set({
         ...store.profile()!,

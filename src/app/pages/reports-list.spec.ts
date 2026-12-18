@@ -118,4 +118,41 @@ describe('Reports list (I3, I8, I9)', () => {
     fixture.detectChanges();
     expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('View PDF');
   });
+
+  it('shows two distinct report cards for the same patient when both module and uploaded PDF reports are released (N4)', async () => {
+    const mixedA: Report = {
+      id: 'rep-asha-lab',
+      patient_first_name: 'Asha',
+      test_name: 'CBC',
+      status: 'ready',
+      version: 1,
+    };
+    const mixedB: Report = {
+      id: 'rep-asha-pdf',
+      patient_first_name: 'Asha',
+      test_name: 'Vitamin D',
+      status: 'ready',
+      version: 1,
+    };
+    store.reportsState.set('loaded');
+    store.reports.set([mixedA, mixedB]);
+    store.documentLink.set({
+      url: 'https://files.example.invalid/vitd',
+      expiresAt: Date.now() + 60000,
+      reportId: 'rep-asha-pdf',
+      version: 1,
+      patientFirstName: 'Asha',
+      testName: 'Vitamin D',
+    });
+
+    const root = await render();
+    const cards = Array.from(root.querySelectorAll('article'));
+    expect(cards).toHaveLength(2);
+    expect(cards[0].textContent).toContain('CBC');
+    expect(cards[0].textContent).toContain('Asha');
+    expect(cards[0].textContent).not.toContain('View PDF');
+    expect(cards[1].textContent).toContain('Vitamin D');
+    expect(cards[1].textContent).toContain('Asha');
+    expect(cards[1].textContent).toContain('View PDF');
+  });
 });

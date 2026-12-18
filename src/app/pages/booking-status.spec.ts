@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { Component, input, signal } from '@angular/core';
-import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
+import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { WebsiteApi, WebsiteError } from '../core/api';
 import { WebsiteStore } from '../core/store';
@@ -394,6 +394,7 @@ describe('My bookings status button', () => {
             signedIn,
             busy: signal(false),
             preview: signal(false),
+            profile: signal(null),
             orders: signal([order, { ...order, id: 'second-order', booking_ref: 'SAMPLE-002' }]),
           },
         },
@@ -441,6 +442,7 @@ describe('My bookings status button', () => {
             signedIn: signal(true),
             busy: signal(false),
             preview: signal(false),
+            profile: signal(null),
             orders: signal([order]),
             loadOrders,
           },
@@ -457,5 +459,42 @@ describe('My bookings status button', () => {
       .componentInstance as BookingStatus;
     status.rescheduled.emit();
     expect(loadOrders).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks to verify an unverified email and opens My account (quick 261217-s9v)', async () => {
+    const profile = signal({ email: 'saved@example.test', email_verified: false });
+    TestBed.configureTestingModule({
+      imports: [Journey],
+      providers: [
+        provideRouter([]),
+        {
+          provide: ActivatedRoute,
+          useValue: { data: of({ view: 'bookings' }), queryParamMap: of(convertToParamMap({})) },
+        },
+        { provide: WebsiteApi, useValue: { request: vi.fn().mockResolvedValue(history()) } },
+        {
+          provide: WebsiteStore,
+          useValue: {
+            ready: signal(false),
+            signedIn: signal(true),
+            busy: signal(false),
+            preview: signal(false),
+            profile,
+            orders: signal([]),
+          },
+        },
+      ],
+    });
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    const fixture = TestBed.createComponent(Journey);
+    fixture.detectChanges();
+    const root: HTMLElement = fixture.nativeElement;
+    const ask = () => root.querySelector<HTMLButtonElement>('forum-email-verify-prompt button');
+    expect(ask()?.textContent).toContain('Verify in My account');
+    ask()!.click();
+    expect(navigate).toHaveBeenCalledWith('/account');
+    profile.set({ email: 'saved@example.test', email_verified: true });
+    fixture.detectChanges();
+    expect(ask()).toBeNull();
   });
 });

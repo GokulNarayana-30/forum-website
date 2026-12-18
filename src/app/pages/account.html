@@ -69,6 +69,9 @@
       @if (saved()) {
         <p class="notice-box" role="status">{{ saved() }}</p>
       }
+      @if (!editing() && !savedEmailPanel()) {
+        <forum-email-verify-prompt (start)="verifyFromPrompt()" />
+      }
       <section class="panel account-panel" aria-labelledby="account-section-heading">
         @for (item of sections; track item.id) {
           @if (section() === item.id) {
@@ -377,7 +380,7 @@
                     <p class="inline-error" role="alert">{{ emailCodeError() }}</p>
                   }
                   @if (savedEmailPanel()) {
-                    <div class="verify-email">
+                    <div class="verify-email" tabindex="-1">
                       <forum-email-verify-panel
                         (verified)="emailConfirmed()"
                         (changeAddress)="changeEmailAddress()"

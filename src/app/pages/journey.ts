@@ -40,6 +40,7 @@ import { PhoneCode } from './phone-code';
 import { FastingDialog } from './fasting-dialog';
 import { OnlineOffDialog } from './online-off-dialog';
 import { CheckoutEmailStep } from './checkout-email-step';
+import { EmailVerifyPrompt } from './email-verify-prompt';
 import { LegalDocument } from './legal-document';
 import { PRIVACY_POLICY, TERMS_OF_USE } from './legal-text';
 import { ReportsList } from './reports-list';
@@ -58,6 +59,7 @@ const INDEXABLE_VIEWS = ['tests', 'detail', 'help', 'privacy', 'terms', 'delete-
     FastingDialog,
     OnlineOffDialog,
     CheckoutEmailStep,
+    EmailVerifyPrompt,
     LegalDocument,
     ReportsList,
   ],
@@ -328,6 +330,10 @@ export class Journey {
   /** The email question was saved or skipped: focus moves to the Coupon & review heading. */
   protected emailStepAnswered(): void {
     this.focusStep();
+  }
+  /** My bookings asks to verify the email: the code flow is in My account. */
+  protected openAccount(): void {
+    void this.router.navigateByUrl('/account');
   }
   protected closeFilters(trigger: HTMLButtonElement): void {
     this.filtersOpen.set(false);

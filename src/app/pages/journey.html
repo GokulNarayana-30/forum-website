@@ -864,6 +864,7 @@
           <a class="button" routerLink="/sign-in">Sign in →</a>
         </div>
       } @else {
+        <forum-email-verify-prompt action="Verify in My account" (start)="openAccount()" />
         <button class="text-link" [disabled]="store.busy()" (click)="store.loadOrders()">
           Refresh bookings ↻
         </button>

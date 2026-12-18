@@ -1,4 +1,14 @@
-import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
 import { FormsModule, NgForm } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { EMAIL_MAX, isValidEmail } from '../core/email';
@@ -6,6 +16,7 @@ import { Address } from '../core/models';
 import { WebsiteStore } from '../core/store';
 import { AddressPicker, PickedLocation } from './address-picker';
 import { EmailVerifyPanel, emailResendMessage } from './email-verify-panel';
+import { EmailVerifyPrompt } from './email-verify-prompt';
 import { NotificationPreferences } from './notification-preferences';
 import { PhoneCode, displayMobile } from './phone-code';
 
@@ -26,12 +37,15 @@ const FIELD_NAMES: Record<string, string> = {
     PhoneCode,
     NotificationPreferences,
     EmailVerifyPanel,
+    EmailVerifyPrompt,
   ],
   templateUrl: './account.html',
   styleUrl: './account.scss',
 })
 export class Account {
   protected readonly store = inject(WebsiteStore);
+  private readonly injector = inject(Injector);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly section = signal<Section>('profile');
   protected readonly editing = signal(false);
   /** The verify-by-code step under the mobile number is open. */
@@ -199,6 +213,16 @@ export class Account {
     const result = await this.store.resendEmailCode();
     this.emailCodeError.set(emailResendMessage(result));
     this.verifyingEmail.set(true);
+  }
+  /** The Verify your email prompt: the same code flow, from any section, ending at the code field. */
+  protected async verifyFromPrompt(): Promise<void> {
+    if (this.store.preview() || this.store.busy()) return;
+    if (this.section() !== 'profile') this.select('profile');
+    await this.startEmailVerification();
+    afterNextRender(
+      () => this.host.nativeElement.querySelector<HTMLElement>('.verify-email')?.focus(),
+      { injector: this.injector },
+    );
   }
   /** The code panel confirmed the email. */
   protected emailConfirmed(): void {
