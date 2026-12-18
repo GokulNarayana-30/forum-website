@@ -41,6 +41,9 @@ export const RESCHEDULE_REFUSALS: Record<Refusal, string> = {
   not_confirmed: 'You can reschedule this booking once it is confirmed.',
   not_available: 'This booking cannot be rescheduled now.',
 };
+/** Why a new collection cannot be booked now. The server answers only not_available here. */
+export const RECOLLECTION_REFUSAL =
+  'A new collection cannot be booked for this booking now. Please contact support.';
 export const SLOT_TAKEN_MESSAGE = 'That time is no longer available. Please pick another time.';
 export const RESCHEDULE_UNCERTAIN_MESSAGE =
   'We could not confirm the new time. Please check your connection and try again.';
@@ -76,31 +79,65 @@ interface RescheduleAnswer {
 const isAvailability = (value: unknown): value is Availability =>
   AVAILABILITIES.includes(value as Availability);
 
+/** What the panel does, and the words and API paths that differ. The quote and the answer have one shape. */
+const MODES = {
+  reschedule: {
+    quotePath: '/reschedule-quote',
+    path: '/reschedule',
+    keyPrefix: 'rsc_',
+    loading: 'Loading reschedule options…',
+    loadFailed: 'We could not load the reschedule options.',
+    fee: 'Rescheduling fee: ',
+    currentTime: 'Current time: ',
+    pick: 'Pick a new time',
+    confirm: 'Confirm new time',
+    close: 'Keep current time',
+    failed: 'Could not reschedule this booking. Please try again.',
+  },
+  recollection: {
+    quotePath: '/recollection-quote',
+    path: '/recollection',
+    keyPrefix: 'rcl_',
+    loading: 'Loading collection options…',
+    loadFailed: 'We could not load the collection options.',
+    fee: 'New collection fee: ',
+    currentTime: 'Earlier time: ',
+    pick: 'Pick a time for the new collection',
+    confirm: 'Book new collection',
+    close: 'Not now',
+    failed: 'Could not book the new collection. Please try again.',
+  },
+} as const;
+export type SlotChangeMode = keyof typeof MODES;
+
 /**
  * Moves a booking to another collection time from booking details (audit M1), as the app's reschedule screen
- * does. The server decides everything: the quote says whether a change is allowed and the reschedule call
- * re-checks it. No slot hold is taken; the server converts the chosen slot itself.
+ * does, or books the free new collection after a visit that failed or a sample the lab could not use (deep
+ * audit H4). The server decides everything: the quote says whether a change is allowed and the call re-checks
+ * it. No slot hold is taken; the server converts the chosen slot itself.
  */
 @Component({
   selector: 'forum-booking-reschedule',
   template: `<div class="reschedule-panel">
     @if (quoteState() === 'loading') {
-      <p role="status">Loading reschedule options…</p>
+      <p role="status">{{ words().loading }}</p>
     } @else if (quoteState() === 'failed') {
-      <p class="inline-error" role="alert">We could not load the reschedule options.</p>
+      <p class="inline-error" role="alert">{{ words().loadFailed }}</p>
       <button class="button outline" type="button" (click)="loadQuote()">Try again</button>
     } @else if (refusal()) {
       <p class="notice-box">{{ refusal() }}</p>
     } @else if (quote(); as q) {
-      <p class="notice-box">{{ q.policy }}</p>
-      <p>Rescheduling fee: {{ q.fee_paise > 0 ? money(q.fee_paise) : 'Free' }}</p>
+      @if (q.policy) {
+        <p class="notice-box">{{ q.policy }}</p>
+      }
+      <p>{{ words().fee }}{{ q.fee_paise > 0 ? money(q.fee_paise) : 'Free' }}</p>
       <p>Your payment: Stays with this booking</p>
       @if (q.current_starts_at) {
-        <p>Current time: {{ instant(q.current_starts_at) }}</p>
+        <p>{{ words().currentTime }}{{ instant(q.current_starts_at) }}</p>
       }
       <p>Same address: {{ q.address_line }}</p>
       <p class="hint">Your address, patients and tests stay the same.</p>
-      <h3>Pick a new time</h3>
+      <h3>{{ words().pick }}</h3>
       <p class="hint">Times are in India time.</p>
       @if (daysState() === 'loading') {
         <p role="status">Loading collection times…</p>
@@ -171,11 +208,11 @@ const isAvailability = (value: unknown): value is Availability =>
           [disabled]="!selected() || acting()"
           (click)="confirm()"
         >
-          {{ acting() ? 'Saving…' : 'Confirm new time' }}
+          {{ acting() ? 'Saving…' : words().confirm }}
         </button>
       }
       <button class="button outline" type="button" [disabled]="acting()" (click)="closed.emit()">
-        Keep current time
+        {{ words().close }}
       </button>
     </div>
   </div>`,
@@ -209,6 +246,7 @@ const isAvailability = (value: unknown): value is Availability =>
 })
 export class BookingReschedule {
   readonly orderId = input.required<string>();
+  readonly mode = input<SlotChangeMode>('reschedule');
   /** The new collection start, once the server moved the booking. */
   readonly rescheduled = output<string>();
   readonly closed = output<void>();
@@ -233,9 +271,13 @@ export class BookingReschedule {
   private quoteSequence = 0;
   private timesSequence = 0;
 
+  protected readonly words = computed(() => MODES[this.mode()]);
   protected readonly refusal = computed(() => {
     const availability = this.rejected() ?? this.quote()?.availability;
-    return availability && availability !== 'allowed' ? RESCHEDULE_REFUSALS[availability] : '';
+    if (!availability || availability === 'allowed') return '';
+    return this.mode() === 'recollection'
+      ? RECOLLECTION_REFUSAL
+      : RESCHEDULE_REFUSALS[availability];
   });
   /** The days with times other than the current one; the current time is never offered. */
   protected readonly dayTabs = computed(() => {
@@ -281,6 +323,7 @@ export class BookingReschedule {
     });
     effect(() => {
       this.orderId();
+      this.mode();
       untracked(() => {
         this.attempt = null;
         this.rejected.set(null);
@@ -349,11 +392,11 @@ export class BookingReschedule {
     const key =
       previous && previous.orderId === orderId && previous.slotId === slot.id
         ? previous.key
-        : 'rsc_' + crypto.randomUUID().replaceAll('-', '');
+        : this.words().keyPrefix + crypto.randomUUID().replaceAll('-', '');
     this.attempt = { orderId, slotId: slot.id, key };
     try {
       const answer = await this.api.request<RescheduleAnswer>(
-        '/orders/' + encodeURIComponent(orderId) + '/reschedule',
+        '/orders/' + encodeURIComponent(orderId) + this.words().path,
         'POST',
         { slot_id: slot.id },
         key,
@@ -381,11 +424,7 @@ export class BookingReschedule {
     } catch (err) {
       if (!isUncertainAnswer(err)) {
         this.attempt = null;
-        this.error.set(
-          err instanceof WebsiteError
-            ? err.message
-            : 'Could not reschedule this booking. Please try again.',
-        );
+        this.error.set(err instanceof WebsiteError ? err.message : this.words().failed);
         return;
       }
       // The answer was lost or unclear: read the booking's current time to see what really happened.
@@ -404,7 +443,7 @@ export class BookingReschedule {
 
   private async readQuote(orderId: string): Promise<RescheduleQuote> {
     const quote = await this.api.request<RescheduleQuote>(
-      '/orders/' + encodeURIComponent(orderId) + '/reschedule-quote',
+      '/orders/' + encodeURIComponent(orderId) + this.words().quotePath,
     );
     if (
       quote?.order_id !== orderId ||

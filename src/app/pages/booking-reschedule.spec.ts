@@ -296,4 +296,94 @@ describe('Reschedule from booking details (M1)', () => {
     buttonWith(fixture, 'Keep current time')!.click();
     expect(closed).toHaveBeenCalledTimes(1);
   });
+
+  describe('a new collection (deep audit H4)', () => {
+    // The failed visit is in the past, and this quote carries no policy text.
+    const earlier = {
+      ...quote,
+      policy: '',
+      current_starts_at: '2026-11-01T03:30:00Z',
+      current_ends_at: '2026-11-01T04:30:00Z',
+    };
+
+    beforeEach(() => {
+      request.mockImplementation(async (path: string) => {
+        if (path.endsWith('/recollection-quote'))
+          return (quoteAnswers.length ? quoteAnswers.shift()! : () => earlier)();
+        if (path.startsWith('/slots')) return days();
+        if (path.endsWith('/recollection'))
+          return (postAnswers.length ? postAnswers.shift()! : () => ({ kind: 'slot_changed' }))();
+        throw new Error('unexpected ' + path);
+      });
+    });
+    async function renderRecollection() {
+      const fixture = TestBed.createComponent(BookingReschedule);
+      fixture.componentRef.setInput('orderId', 'sample-order');
+      fixture.componentRef.setInput('mode', 'recollection');
+      fixture.detectChanges();
+      await settle(fixture);
+      return fixture;
+    }
+    async function book(fixture: any) {
+      buttonWith(fixture, 'Book new collection')!.click();
+      fixture.detectChanges();
+      await settle(fixture);
+    }
+
+    it('reads the recollection quote, says it is free and shows no empty policy box', async () => {
+      const fixture = await renderRecollection();
+      expect(request).toHaveBeenNthCalledWith(1, '/orders/sample-order/recollection-quote');
+      const t = text(fixture);
+      expect(t).toContain('New collection fee: Free');
+      expect(t).toContain('Earlier time: ' + instant(earlier.current_starts_at));
+      expect(t).toContain('Pick a time for the new collection');
+      expect(t).not.toContain('Rescheduling fee');
+      expect(fixture.nativeElement.querySelector('.notice-box')).toBeNull();
+      expect(chipFor(fixture, S1)).toBeDefined();
+    });
+
+    it('books the chosen time on the recollection route with its own key', async () => {
+      const fixture = await renderRecollection();
+      const rescheduled = vi.fn();
+      fixture.componentInstance.rescheduled.subscribe(rescheduled);
+      await choose(fixture, S2);
+      await book(fixture);
+      expect(request).toHaveBeenCalledWith(
+        '/orders/sample-order/recollection',
+        'POST',
+        { slot_id: 'S2' },
+        expect.stringMatching(/^rcl_[0-9a-f]{32}$/),
+      );
+      expect(rescheduled).toHaveBeenCalledWith(S2.starts_at);
+    });
+
+    it('a lost answer is checked against the recollection quote', async () => {
+      postAnswers.push(() => {
+        throw new WebsiteError('network', 'Connection interrupted.');
+      });
+      const fixture = await renderRecollection();
+      const rescheduled = vi.fn();
+      fixture.componentInstance.rescheduled.subscribe(rescheduled);
+      await choose(fixture, S2);
+      quoteAnswers.push(() => ({
+        ...earlier,
+        availability: 'not_available',
+        current_starts_at: S2.starts_at,
+      }));
+      await book(fixture);
+      expect(rescheduled).toHaveBeenCalledWith(S2.starts_at);
+    });
+
+    it('a refusal sends the customer to support and offers no times', async () => {
+      postAnswers.push(() => ({ kind: 'slot_change_not_allowed', availability: 'not_available' }));
+      const fixture = await renderRecollection();
+      await choose(fixture, S2);
+      await book(fixture);
+      expect(text(fixture)).toContain(
+        'A new collection cannot be booked for this booking now. Please contact support.',
+      );
+      expect(chips(fixture)).toHaveLength(0);
+      expect(buttonWith(fixture, 'Not now')).toBeDefined();
+    });
+  });
 });

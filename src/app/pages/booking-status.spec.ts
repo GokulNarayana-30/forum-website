@@ -356,6 +356,79 @@ describe('Booking status feedback', () => {
     });
   });
 
+  describe('a new collection and what the server allows (deep audit H4, L6)', () => {
+    const CUTOFF = 'too close to the collection time to cancel or change it online';
+    const buttonWith = (fixture: any, text: string) =>
+      Array.from(fixture.nativeElement.querySelectorAll('button')).find((b: any) =>
+        b.textContent?.includes(text),
+      ) as HTMLButtonElement | undefined;
+    const text = (fixture: any) => fixture.nativeElement.textContent as string;
+    function allow(actions: Record<string, string>) {
+      request.mockImplementation(async (path: string) =>
+        path.endsWith('/tracking') ? { ...history(), actions } : new Promise(() => {}),
+      );
+    }
+
+    it('a rejected sample offers a free new collection, and support for a cancel', async () => {
+      allow({ cancel: 'not_available', reschedule: 'not_available', recollection: 'allowed' });
+      const fixture = await render({ ...order, status: 'recollection_required' });
+      expect(text(fixture)).toContain('Your sample needs to be collected again.');
+      expect(text(fixture)).toContain('no extra cost');
+      expect(buttonWith(fixture, 'Book a new collection')).toBeDefined();
+      expect(buttonWith(fixture, 'Cancel booking')).toBeUndefined();
+      expect(text(fixture)).toContain('To cancel this booking instead, please contact support.');
+    });
+
+    it('a visit that did not take place offers a new collection and a cancel', async () => {
+      allow({ cancel: 'allowed', reschedule: 'not_available', recollection: 'allowed' });
+      const fixture = await render({ ...order, status: 'collection_failed' });
+      expect(text(fixture)).toContain('This collection did not take place.');
+      expect(buttonWith(fixture, 'Book a new collection')).toBeDefined();
+      expect(buttonWith(fixture, 'Cancel booking')).toBeDefined();
+    });
+
+    it('opens the panel for a new collection and confirms the new time', async () => {
+      allow({ cancel: 'allowed', reschedule: 'not_available', recollection: 'allowed' });
+      const fixture = await render({ ...order, status: 'collection_failed' });
+      buttonWith(fixture, 'Book a new collection')!.click();
+      fixture.detectChanges();
+      const child = fixture.debugElement.query(By.directive(BookingReschedule))
+        .componentInstance as BookingReschedule;
+      expect(child.mode()).toBe('recollection');
+      child.rescheduled.emit('2026-11-03T04:30:00Z');
+      await fixture.whenStable();
+      await new Promise((resolve) => setTimeout(resolve));
+      fixture.detectChanges();
+      expect(text(fixture)).toContain(
+        'New collection booked for ' + instant('2026-11-03T04:30:00Z'),
+      );
+    });
+
+    it('no Cancel button after the cut-off, with the reason', async () => {
+      allow({ cancel: 'after_cutoff', reschedule: 'after_cutoff', recollection: 'not_available' });
+      const fixture = await render();
+      expect(buttonWith(fixture, 'Cancel booking')).toBeUndefined();
+      expect(buttonWith(fixture, 'Book a new collection')).toBeUndefined();
+      expect(text(fixture)).toContain(CUTOFF);
+    });
+
+    it.each(['on_the_way', 'arrived'])('no Cancel button once the visit is %s', async (status) => {
+      allow({
+        cancel: 'not_available',
+        reschedule: 'not_available',
+        recollection: 'not_available',
+      });
+      const fixture = await render({ ...order, status });
+      expect(buttonWith(fixture, 'Cancel booking')).toBeUndefined();
+      expect(text(fixture)).not.toContain('contact support');
+    });
+
+    it('keeps Cancel for a confirmed booking when the updates could not be read', async () => {
+      request.mockRejectedValue(new WebsiteError('network', 'Connection interrupted.'));
+      expect(buttonWith(await render(), 'Cancel booking')).toBeDefined();
+    });
+  });
+
   it('requests a short-lived HTTPS receipt link for paid/collected orders', async () => {
     request.mockResolvedValueOnce(history()).mockResolvedValueOnce({
       source: 'https://files.example.invalid/receipt.pdf',

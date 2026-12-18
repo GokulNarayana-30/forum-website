@@ -20,6 +20,7 @@ import { PaymentStatus } from './payment-status';
 import {
   BookingReschedule,
   RESCHEDULE_LIMIT_MESSAGE,
+  SlotChangeMode,
   isUncertainAnswer,
 } from './booking-reschedule';
 import {
@@ -128,15 +129,26 @@ interface Tracking {
       @if (rescheduling()) {
         <forum-booking-reschedule
           [orderId]="order().id"
+          [mode]="slotChangeMode()"
           (closed)="rescheduling.set(false)"
           (rescheduled)="onRescheduled($event)"
         />
+      } @else if (canRecollect()) {
+        <p class="notice-box recollection-note">{{ recollectionText() }}</p>
+        <button
+          class="button"
+          type="button"
+          [disabled]="acting()"
+          (click)="startSlotChange('recollection')"
+        >
+          Book a new collection
+        </button>
       } @else if (canReschedule()) {
         <button
           class="button outline"
           type="button"
           [disabled]="acting()"
-          (click)="startReschedule()"
+          (click)="startSlotChange('reschedule')"
         >
           Reschedule booking
         </button>
@@ -189,6 +201,8 @@ interface Tracking {
             Cancel booking
           </button>
         }
+      } @else if (cancelHint()) {
+        <p class="hint">{{ cancelHint() }}</p>
       }
     </div>
 
@@ -239,6 +253,10 @@ interface Tracking {
       gap: 0.75rem;
       margin-top: 16px;
     }
+    .recollection-note {
+      width: 100%;
+      margin: 0;
+    }
     .cancel-panel {
       width: 100%;
       padding: 14px;
@@ -270,6 +288,7 @@ export class BookingStatus {
   protected readonly actionMessage = signal('');
   protected readonly confirmingCancel = signal(false);
   protected readonly rescheduling = signal(false);
+  protected readonly slotChangeMode = signal<SlotChangeMode>('reschedule');
   protected readonly rescheduleLimitMessage = RESCHEDULE_LIMIT_MESSAGE;
   protected readonly cancelReason = signal('');
   protected readonly receiptLink = signal<{ url: string; expiresAt: number } | null>(null);
@@ -286,18 +305,37 @@ export class BookingStatus {
       this.tracking()?.events.find((e) => e.kind === 'cancelled' && e.reason_code)?.reason_code;
     return cancelReasonLabel(code);
   });
+  /**
+   * Eligibility is the server's tracking answer, as for a reschedule (deep audit L6). The status list only
+   * stands in while that answer is loading or could not be read; the server checks the cancel call again.
+   */
   protected readonly canCancelOrder = computed(() => {
     const o = this.order();
     if (o.can_cancel === false) return false;
-    return [
-      'payment_pending',
-      'confirmed',
-      'phlebotomist_assigned',
-      'on_the_way',
-      'arrived',
-      'collection_failed',
-    ].includes(o.status);
+    const answer = this.tracking()?.actions?.cancel;
+    if (answer) return answer === 'allowed';
+    return ['payment_pending', 'confirmed', 'phlebotomist_assigned', 'collection_failed'].includes(
+      o.status,
+    );
   });
+  /** Why there is no Cancel button, when support can still help. */
+  protected readonly cancelHint = computed(() => {
+    const answer = this.tracking()?.actions?.cancel;
+    if (answer === 'after_cutoff')
+      return 'It is too close to the collection time to cancel or change it online. Please contact support.';
+    if (answer === 'not_available' && this.order().status === 'recollection_required')
+      return 'To cancel this booking instead, please contact support.';
+    return '';
+  });
+  /** A free new collection after a failed visit or a sample the lab could not use (deep audit H4). */
+  protected readonly canRecollect = computed(
+    () => !this.onlinePending() && this.tracking()?.actions?.recollection === 'allowed',
+  );
+  protected readonly recollectionText = computed(() =>
+    this.order().status === 'recollection_required'
+      ? 'Your sample needs to be collected again. Please pick a new time. There is no extra cost.'
+      : 'This collection did not take place. You can pick a new time at no extra cost.',
+  );
   /** Eligibility is the server's tracking answer; the server checks it again on the reschedule call (audit M1). */
   protected readonly canReschedule = computed(
     () => !this.onlinePending() && this.tracking()?.actions?.reschedule === 'allowed',
@@ -388,7 +426,8 @@ export class BookingStatus {
     }
   }
 
-  protected startReschedule(): void {
+  protected startSlotChange(mode: SlotChangeMode): void {
+    this.slotChangeMode.set(mode);
     this.rescheduling.set(true);
     this.confirmingCancel.set(false);
     this.actionError.set('');
@@ -398,7 +437,13 @@ export class BookingStatus {
   protected async onRescheduled(startsAt: string): Promise<void> {
     this.rescheduling.set(false);
     this.actionError.set('');
-    this.actionMessage.set('Booking rescheduled to ' + instant(startsAt) + '.');
+    this.actionMessage.set(
+      (this.slotChangeMode() === 'recollection'
+        ? 'New collection booked for '
+        : 'Booking rescheduled to ') +
+        instant(startsAt) +
+        '.',
+    );
     await this.load(this.order().id);
     this.rescheduled.emit();
   }

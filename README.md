@@ -84,7 +84,7 @@ Only the key/account ID is retained across reload. If a recovered attempt has no
 
 - Configure and verify the real API, Google callback, CORS, public key and hospital-approved terms, privacy, diagnostic-consent wording and contact details. Current legal copy is explicitly marked as development copy.
 - Run DB and e2e proof in Phase 17. These checks have not been performed here.
-- Finish secondary parity: editing/removing saved family/addresses, coupon discovery, server-side alias/symptom search, doctor attribution picker, cancellation/rescheduling/recollection actions, receipts and support tickets. Current booking tracking is read-only; Help sends no messages.
+- Finish secondary parity: editing/removing saved family/addresses, coupon discovery, server-side alias/symptom search, doctor attribution picker and support tickets. Booking details can cancel, reschedule, book a free new collection (after a failed visit or a sample the lab could not use) and get the receipt; which of these show is the server's `actions` answer in the tracking. Help sends no messages.
 - Cross-device and accessibility verification, session-expiry UX and uncertain-attempt recovery should be reviewed before public use. No production-readiness claim is made.
 
 Follow `../docs/DECISIONS.md`, `../docs/design/BRAND.md` and `../AGENTS.md`. This owner-requested website work is outside the numbered phase plans; no roadmap phase is marked complete.
