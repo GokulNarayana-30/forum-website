@@ -64,6 +64,7 @@
   <div class="shell feedback" role="status">{{ store.message() }}</div>
 }
 <router-outlet />
+<forum-your-email-dialog [open]="askEmail()" />
 <footer class="shell footer">
   <div>
     <strong>FORUM LABS</strong>
@@ -72,16 +73,18 @@
   </div>
   <div>
     <div class="footer-links">
-      <a routerLink="/tests">Tests & packages</a> ·
-      <a routerLink="/bookings">My bookings</a> ·
+      <a routerLink="/tests">Tests & packages</a> · <a routerLink="/bookings">My bookings</a> ·
       <a routerLink="/reports">Reports</a> ·
       <a routerLink="/help"
-        >Help@if (chat.unread().total_unread > 0) {<span
+        >Help
+        @if (chat.unread().total_unread > 0) {
+          <span
             class="help-unread-badge"
             [attr.aria-label]="chat.unread().total_unread + ' unread support messages'"
             >{{ chat.unread().total_unread }}</span
-          >}</a
-      >
+          >
+        }
+      </a>
       · <a routerLink="/terms">Terms</a> · <a routerLink="/privacy">Privacy</a>
     </div>
     <p>Test information is not a diagnosis.</p>

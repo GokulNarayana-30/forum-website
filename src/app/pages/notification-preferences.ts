@@ -212,7 +212,7 @@ export class NotificationPreferences {
     {
       channel: 'email_updates',
       title: 'Email updates',
-      subtitle: 'Booking and report updates by email.',
+      subtitle: 'Booking updates, bills and reports by email.',
     },
     { channel: 'reminders', title: 'Reminders', subtitle: 'A reminder before your visit.' },
   ];

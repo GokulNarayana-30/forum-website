@@ -26,6 +26,7 @@ const FIELD_NAMES: Record<string, string> = {
   name: 'your full name',
   dob: 'your date of birth',
   gender: 'your gender',
+  email: 'your email',
   familyName: 'their full name',
 };
 @Component({
@@ -168,17 +169,14 @@ export class Account {
     this.saveError.set('');
     this.emailError.set('');
   }
-  /** The trimmed profile email shown when Edit details opened ('' when none). */
-  private emailAtOpen = '';
   protected edit(): void {
     if (!this.store.canEdit()) return;
     const profile = this.store.profile();
     // Personal details open only once the profile has loaded: the save replaces every field, so a
-    // form opened on an empty profile could wipe an email it never showed (AUDIT-4).
+    // form opened on an empty profile could overwrite details it never showed (AUDIT-4).
     if (this.section() === 'profile' && !profile) return;
     // A pending address is what the customer last typed, so the field shows it (quick 261203-mv8).
     const shownEmail = profile?.pending_email?.trim() || profile?.email?.trim() || '';
-    this.emailAtOpen = shownEmail;
     this.profileForm = {
       name: profile?.name ?? '',
       dob: profile?.date_of_birth ?? '',
@@ -302,15 +300,12 @@ export class Account {
       const p = this.profileForm;
       const email = p.email.trim();
       this.emailError.set('');
-      if (email && !isValidEmail(email)) {
+      if (!isValidEmail(email)) {
         this.emailError.set('Enter a valid email address.');
         return;
       }
-      // An empty field clears the email only when the form showed one; otherwise the current
-      // profile email (which may have arrived after the form opened) is kept, never wiped.
-      const sent = email || (this.emailAtOpen ? null : (this.store.profile()?.email ?? null));
       // The mobile is changed only by code (Verify), never saved from this form.
-      await this.store.saveProfile(p.name, p.dob, p.gender, '', sent);
+      await this.store.saveProfile(p.name, p.dob, p.gender, '', email);
       const fields = this.store.errorFields();
       if (this.store.error() && fields.includes('email')) {
         this.emailError.set('Enter a valid email address.');

@@ -55,7 +55,13 @@ describe('Customer website booking boundaries', () => {
       publishableKey: 'sb_publishable_example',
     });
     api.signedIn.set(true);
-    store.profile.set({ id: 'owner-a', name: 'Test', relation: 'self' });
+    // Every customer who books has an email (owner, 2026-12-19).
+    store.profile.set({
+      id: 'owner-a',
+      name: 'Test',
+      relation: 'self',
+      email: 'owner@example.test',
+    });
     store.lines.set([
       {
         id: 'line-1',
@@ -259,7 +265,7 @@ describe('Customer website booking boundaries', () => {
     payment_status: 'payment_pending',
   };
 
-  it('preselects PayU when policy enables it, and Skip launches without saving an email', async () => {
+  it('preselects PayU when policy enables it, and launches without saving an email again', async () => {
     liveCheckout();
     store.onlinePaymentEnabled.set(true);
     expect(store.paymentChoice()).toBe('payu');
@@ -881,8 +887,8 @@ describe('Customer website booking boundaries', () => {
       expect(store.error()).toBe('');
     });
   });
-  describe('Checkout email step (quick 261201-nha)', () => {
-    function checkoutAnswers(me: () => unknown, online = false) {
+  describe('Every customer needs an email (quick 261219-r4v)', () => {
+    function checkoutAnswers(me: () => unknown) {
       return {
         'GET /cart/snapshot': () => ({
           cart: { id: 'cart-a', lines: store.lines() },
@@ -891,7 +897,7 @@ describe('Customer website booking boundaries', () => {
         }),
         'GET /checkout/policy': () => ({
           cancellation_policy: 'Policy',
-          online_payment_enabled: online,
+          online_payment_enabled: false,
         }),
         'GET /me': me,
       };
@@ -905,32 +911,81 @@ describe('Customer website booking boundaries', () => {
       store.step.set(CHECKOUT_STEP.slot);
       return store.next();
     }
-    for (const online of [false, true]) {
-      it(`asks a signed-in customer with no email before review (online payment ${online ? 'on' : 'off'})`, async () => {
-        liveCheckout();
-        answerByPath(checkoutAnswers(noEmail, online));
-        expect(await reachReview()).toBe(true);
-        expect(store.step()).toBe(CHECKOUT_STEP.review);
-        expect(store.emailStep()).toBe(true);
-        expect(store.onlinePaymentEnabled()).toBe(online);
-      });
-    }
-    it('never asks a customer whose profile already has an email, and does not read the profile', async () => {
+    it('is needed only by a signed-in customer whose loaded profile has none', () => {
       liveCheckout();
-      store.profile.set({
-        id: 'owner-a',
-        name: 'Test',
-        relation: 'self',
+      store.profile.set(noEmail() as never);
+      expect(store.needsEmail()).toBe(true);
+      store.profile.set({ ...noEmail(), email: '  ' } as never);
+      expect(store.needsEmail()).toBe(true);
+      store.profile.set({ ...noEmail(), email: 'me@example.test' } as never);
+      expect(store.needsEmail()).toBe(false);
+      // While the server asks for codes, an address that waits for one was given already.
+      store.profile.set({ ...noEmail(), pending_email: 'me@example.test' } as never);
+      expect(store.needsEmail()).toBe(false);
+      // A profile that could not be read never locks the visitor out.
+      store.profile.set(null);
+      expect(store.needsEmail()).toBe(false);
+      store.profile.set(noEmail() as never);
+      store.signOut();
+      expect(store.needsEmail()).toBe(false);
+    });
+    it('checks the email, then saves only the email, with no code', async () => {
+      liveCheckout();
+      store.profile.set(noEmail() as never);
+      for (const typed of ['', '   ', 'not-an-email'])
+        expect(await store.saveEmail(typed)).toBe('invalid');
+      expect(api.request).not.toHaveBeenCalled();
+      api.request.mockResolvedValueOnce({
+        ...noEmail(),
         email: 'me@example.test',
-      } as never);
+        email_verified: true,
+        pending_email: null,
+      });
+      expect(await store.saveEmail('  me@example.test ')).toBe('saved');
+      expect(api.request.mock.calls).toEqual([
+        ['/me/details', 'PATCH', { email: 'me@example.test' }],
+      ]);
+      expect(store.profile()?.email).toBe('me@example.test');
+      expect(store.needsEmail()).toBe(false);
+      expect(store.busy()).toBe(false);
+    });
+    it('a server refusal of the email is invalid, any other failure is failed, and it is still needed', async () => {
+      liveCheckout();
+      store.profile.set(noEmail() as never);
+      api.request.mockRejectedValueOnce(
+        new WebsiteError('validation_error', 'Please check email and try again.', ['email']),
+      );
+      expect(await store.saveEmail('taken@example.test')).toBe('invalid');
+      api.request.mockRejectedValueOnce(new WebsiteError('network', 'Connection interrupted.'));
+      expect(await store.saveEmail('me@example.test')).toBe('failed');
+      // An answer about another account is never taken over.
+      api.request.mockResolvedValueOnce({ ...noEmail(), id: 'owner-b', email: 'b@example.test' });
+      expect(await store.saveEmail('me@example.test')).toBe('failed');
+      expect(store.needsEmail()).toBe(true);
+      expect(store.busy()).toBe(false);
+      expect(store.error()).toBe('');
+    });
+    it('checkout reads a profile without an email again before review, so the question is not missed', async () => {
+      liveCheckout();
+      store.profile.set(noEmail() as never);
       answerByPath(checkoutAnswers(noEmail));
       expect(await reachReview()).toBe(true);
       expect(store.step()).toBe(CHECKOUT_STEP.review);
-      expect(store.emailStep()).toBe(false);
-      expect(meCalls()).toBe(0);
+      expect(meCalls()).toBe(1);
+      expect(store.needsEmail()).toBe(true);
+      // One added elsewhere meanwhile is taken over.
+      answerByPath(checkoutAnswers(() => ({ ...noEmail(), email: 'new@example.test' })));
+      expect(await reachReview()).toBe(true);
+      expect(store.needsEmail()).toBe(false);
+      expect(store.profile()?.email).toBe('new@example.test');
+      // With an email here, nothing is asked of the server.
+      const before = meCalls();
+      expect(await reachReview()).toBe(true);
+      expect(meCalls()).toBe(before);
     });
-    it('goes straight to review when the profile cannot be read', async () => {
+    it('a profile that cannot be read, or another account, never blocks checkout', async () => {
       liveCheckout();
+      store.profile.set(noEmail() as never);
       answerByPath(
         checkoutAnswers(() => {
           throw new WebsiteError('network', 'Connection interrupted.');
@@ -938,138 +993,15 @@ describe('Customer website booking boundaries', () => {
       );
       expect(await reachReview()).toBe(true);
       expect(store.step()).toBe(CHECKOUT_STEP.review);
-      expect(store.emailStep()).toBe(false);
       expect(store.error()).toBe('');
-    });
-    it('does not ask when the fresh profile has an email added elsewhere', async () => {
-      liveCheckout();
-      answerByPath(checkoutAnswers(() => ({ ...noEmail(), email: 'new@example.test' })));
-      expect(await reachReview()).toBe(true);
-      expect(store.emailStep()).toBe(false);
-      expect(store.profile()?.email).toBe('new@example.test');
-    });
-    it('does not ask when the profile read answers for another account', async () => {
-      liveCheckout();
       answerByPath(checkoutAnswers(() => ({ ...noEmail(), id: 'owner-b' })));
       expect(await reachReview()).toBe(true);
-      expect(store.emailStep()).toBe(false);
       expect(store.profile()?.id).toBe('owner-a');
     });
-    it('Save & continue checks the email, then saves only the email', async () => {
+    it('posts no booking while the email is missing', async () => {
       liveCheckout();
+      store.profile.set(noEmail() as never);
       store.step.set(CHECKOUT_STEP.review);
-      store.emailStep.set(true);
-      expect(await store.saveCheckoutEmail('not-an-email')).toBe('invalid');
-      expect(api.request).not.toHaveBeenCalled();
-      expect(store.emailStep()).toBe(true);
-      api.request.mockResolvedValueOnce({ ...noEmail(), email: 'me@example.test' });
-      expect(await store.saveCheckoutEmail('  me@example.test ')).toBe('saved');
-      expect(api.request.mock.calls).toEqual([
-        ['/me/details', 'PATCH', { email: 'me@example.test' }],
-      ]);
-      expect(store.profile()?.email).toBe('me@example.test');
-      expect(store.emailStep()).toBe(false);
-      expect(store.busy()).toBe(false);
-    });
-    it('an email that comes back waiting for its code is pending, and the step stays open (quick 261203-mv8)', async () => {
-      liveCheckout();
-      store.step.set(CHECKOUT_STEP.review);
-      store.emailStep.set(true);
-      api.request.mockResolvedValueOnce({
-        ...noEmail(),
-        email: null,
-        email_verified: false,
-        pending_email: 'me@example.test',
-        pending_email_expires_at: '2026-11-02T06:15:00Z',
-      });
-      expect(await store.saveCheckoutEmail('me@example.test')).toBe('pending');
-      expect(store.emailStep()).toBe(true);
-      expect(store.profile()?.pending_email).toBe('me@example.test');
-      expect(store.message()).not.toContain('@');
-      expect(store.error()).not.toContain('@');
-      store.finishCheckoutEmail();
-      expect(store.emailStep()).toBe(false);
-    });
-    it('an email that comes back verified is saved, and the step closes (quick 261203-mv8)', async () => {
-      liveCheckout();
-      store.step.set(CHECKOUT_STEP.review);
-      store.emailStep.set(true);
-      api.request.mockResolvedValueOnce({
-        ...noEmail(),
-        email: 'me@example.test',
-        email_verified: true,
-        pending_email: null,
-      });
-      expect(await store.saveCheckoutEmail('me@example.test')).toBe('saved');
-      expect(store.emailStep()).toBe(false);
-    });
-    it('a server refusal of the email is invalid, any other failure is failed, and the step stays', async () => {
-      liveCheckout();
-      store.step.set(CHECKOUT_STEP.review);
-      store.emailStep.set(true);
-      api.request.mockRejectedValueOnce(
-        new WebsiteError('validation_error', 'Please check email and try again.', ['email']),
-      );
-      expect(await store.saveCheckoutEmail('taken@example.test')).toBe('invalid');
-      expect(store.emailStep()).toBe(true);
-      expect(store.busy()).toBe(false);
-      api.request.mockRejectedValueOnce(new WebsiteError('network', 'Connection interrupted.'));
-      expect(await store.saveCheckoutEmail('me@example.test')).toBe('failed');
-      expect(store.emailStep()).toBe(true);
-      expect(store.busy()).toBe(false);
-      expect(store.error()).toBe('');
-    });
-    it('Skip closes the step without a request, and it is not asked again in this booking', async () => {
-      liveCheckout();
-      answerByPath(checkoutAnswers(noEmail));
-      expect(await reachReview()).toBe(true);
-      expect(store.emailStep()).toBe(true);
-      const calls = api.request.mock.calls.length;
-      store.skipCheckoutEmail();
-      expect(store.emailStep()).toBe(false);
-      expect(api.request.mock.calls.length).toBe(calls);
-      store.back();
-      expect(store.step()).toBe(CHECKOUT_STEP.slot);
-      expect(await store.next()).toBe(true);
-      expect(store.step()).toBe(CHECKOUT_STEP.review);
-      expect(store.emailStep()).toBe(false);
-      expect(meCalls()).toBe(1);
-    });
-    it('Back while the step is open returns to Collection time and closes it', async () => {
-      liveCheckout();
-      answerByPath(checkoutAnswers(noEmail));
-      expect(await reachReview()).toBe(true);
-      expect(store.emailStep()).toBe(true);
-      store.back();
-      expect(store.step()).toBe(CHECKOUT_STEP.slot);
-      expect(store.emailStep()).toBe(false);
-    });
-    it('is asked again on the next booking, and for the next sign-in', async () => {
-      liveCheckout();
-      answerByPath({
-        ...checkoutAnswers(noEmail),
-        'GET /checkout/attempts/*': () => null,
-        'POST /orders': () => ({ kind: 'order_placed', order }),
-      });
-      expect(await reachReview()).toBe(true);
-      store.skipCheckoutEmail();
-      store.setConsent(true);
-      expect(await store.place()).toBe(true);
-      expect(store.confirmed()).toEqual(order);
-      liveCheckout();
-      expect(await reachReview()).toBe(true);
-      expect(store.emailStep()).toBe(true);
-      store.skipCheckoutEmail();
-      store.signOut();
-      expect(store.emailStep()).toBe(false);
-      liveCheckout();
-      expect(await reachReview()).toBe(true);
-      expect(store.emailStep()).toBe(true);
-    });
-    it('posts no booking while the question is open', async () => {
-      liveCheckout();
-      store.step.set(CHECKOUT_STEP.review);
-      store.emailStep.set(true);
       api.request.mockResolvedValue(null);
       expect(await store.place()).toBe(false);
       expect(api.request.mock.calls.some(([path]) => path === '/orders')).toBe(false);
@@ -1077,14 +1009,9 @@ describe('Customer website booking boundaries', () => {
     it('is never asked in preview', async () => {
       store.terms.set(true);
       await store.signIn();
-      await store.add(store.items()[0]);
-      await store.chooseAddress('sample-home');
-      await store.chooseSlot(store.days()[0].slots[0]);
-      store.preparationRead.set(true);
-      expect(await reachReview()).toBe(true);
-      expect(store.step()).toBe(CHECKOUT_STEP.review);
-      expect(store.emailStep()).toBe(false);
-      expect(await store.saveCheckoutEmail('me@example.test')).toBe('failed');
+      expect(store.signedIn()).toBe(true);
+      expect(store.needsEmail()).toBe(false);
+      expect(await store.saveEmail('me@example.test')).toBe('failed');
       expect(api.request).not.toHaveBeenCalled();
     });
   });

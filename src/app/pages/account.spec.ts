@@ -390,18 +390,19 @@ describe('Customer account sections', () => {
       await fixture.whenStable();
       fixture.detectChanges();
     }
-    it('shows an optional Email input prefilled with the profile email', async () => {
+    it('shows a required Email input prefilled with the profile email', async () => {
       const { root, email } = await openEdit();
       expect(email).not.toBeNull();
       expect(email.type).toBe('email');
       expect(email.getAttribute('autocomplete')).toBe('email');
       expect(email.getAttribute('maxlength')).toBe('254');
-      expect(email.required).toBe(false);
+      expect(email.required).toBe(true);
       expect(email.value).toBe('sample@example.invalid');
-      expect(root.textContent).toContain('You can leave this empty.');
+      expect(root.textContent).toContain('Your booking updates, bills and reports are sent here.');
+      expect(root.textContent).not.toContain('(optional)');
     });
-    it('saves a changed email trimmed, and an emptied one as null', async () => {
-      let { fixture, root, email } = await openEdit();
+    it('saves a changed email trimmed, and never an emptied one (owner, 2026-12-19)', async () => {
+      const { fixture, root, email } = await openEdit();
       await typeAndSave(fixture, root, email, '  new@example.test  ');
       expect(store.saveProfile).toHaveBeenLastCalledWith(
         'Sample customer',
@@ -410,16 +411,17 @@ describe('Customer account sections', () => {
         '',
         'new@example.test',
       );
-      fixture.destroy();
-      ({ fixture, root, email } = await openEdit());
-      await typeAndSave(fixture, root, email, '   ');
-      expect(store.saveProfile).toHaveBeenLastCalledWith(
-        'Sample customer',
-        '1990-01-01',
-        'male',
-        '',
-        null,
-      );
+      store.saveProfile.mockClear();
+      button(root, 'Edit details').click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const again = root.querySelector('[name="email"]') as HTMLInputElement;
+      await typeAndSave(fixture, root, again, '');
+      expect(root.textContent).toContain('Please add your email.');
+      // Spaces count as empty too.
+      await typeAndSave(fixture, root, again, '   ');
+      expect(root.textContent).toContain('Please add your email.');
+      expect(store.saveProfile).not.toHaveBeenCalled();
     });
     it('shows an invalid email inline and sends nothing', async () => {
       const { fixture, root, email } = await openEdit();
@@ -469,20 +471,6 @@ describe('Customer account sections', () => {
       expect(root.querySelector('form [name="email"]')).toBeNull();
       expect(store.saveProfile).not.toHaveBeenCalled();
     });
-    it('an email that arrives after the form opened empty is kept, not wiped with null (AUDIT-4)', async () => {
-      store.profile.set({ ...store.profile()!, email: null });
-      const { fixture, root, email } = await openEdit();
-      expect(email.value).toBe('');
-      store.profile.set({ ...store.profile()!, email: 'late@example.test' });
-      await typeAndSave(fixture, root, email, '');
-      expect(store.saveProfile).toHaveBeenLastCalledWith(
-        'Sample customer',
-        '1990-01-01',
-        'male',
-        '',
-        'late@example.test',
-      );
-    });
   });
   describe('Email verification (quick 261203-mv8)', () => {
     function emailRow(root: HTMLElement): HTMLElement {
@@ -493,11 +481,11 @@ describe('Customer account sections', () => {
       return dt.parentElement as HTMLElement;
     }
     const later = '2099-12-03T10:15:00Z';
-    it('a verified email shows the Verified badge and no code link', async () => {
+    it('an email in use shows no badge and no code link: nothing was proven by a code', async () => {
       const fixture = await render();
       const row = emailRow(fixture.nativeElement);
       expect(row.textContent).toContain('sample@example.invalid');
-      expect(row.querySelector('.badge.verified')?.textContent).toContain('Verified');
+      expect(row.querySelector('.badge')).toBeNull();
       expect(row.querySelector('button')).toBeNull();
       expect(fixture.nativeElement.querySelector('forum-email-verify-panel')).toBeNull();
     });
@@ -612,7 +600,6 @@ describe('Customer account sections', () => {
       const root: HTMLElement = fixture.nativeElement;
       const row = emailRow(root);
       expect(row.textContent).toContain('sample@example.invalid');
-      expect(row.querySelector('.badge.verified')).not.toBeNull();
       const dts = Array.from(root.querySelectorAll('dt')).map((d) => d.textContent?.trim());
       const pendingIndex = dts.indexOf('New email waiting for a code');
       expect(pendingIndex).toBeGreaterThan(dts.indexOf('Email address'));
@@ -639,9 +626,6 @@ describe('Customer account sections', () => {
       fixture.detectChanges();
       expect((root.querySelector('[name="email"]') as HTMLInputElement).value).toBe(
         'new@example.test',
-      );
-      expect(root.textContent).toContain(
-        'You can leave this empty. We send a code to confirm a new email.',
       );
     });
     it('a saved change that waits for its code says to enter the code, without the address', async () => {

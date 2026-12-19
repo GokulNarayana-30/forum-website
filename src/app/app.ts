@@ -13,9 +13,22 @@ import { Router, RouterLink, RouterLinkActive, RouterOutlet, NavigationEnd } fro
 import { isAuthCallback } from './core/api';
 import { WebsiteStore } from './core/store';
 import { SupportChatService } from './core/support-chat.service';
+import { YourEmailDialog } from './pages/your-email-dialog';
+
+/**
+ * Pages the email question waits behind: public reading pages, the sign-in hand-over, and a payment
+ * result, which the customer must see first.
+ */
+const NO_EMAIL_QUESTION = [
+  '/auth/callback',
+  '/payment-status',
+  '/privacy',
+  '/terms',
+  '/delete-account',
+];
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, YourEmailDialog],
   templateUrl: './app.html',
   styleUrl: './app.scss',
 })
@@ -29,6 +42,10 @@ export class App {
   protected readonly currentPath = signal(this.router.url.split(/[?#]/)[0]);
   protected readonly showFloatingCart = computed(
     () => this.store.lines().length > 0 && !['/cart', '/checkout'].includes(this.currentPath()),
+  );
+  /** A signed-in customer without an email is asked for it on top of the page (owner, 2026-12-19). */
+  protected readonly askEmail = computed(
+    () => this.store.needsEmail() && !NO_EMAIL_QUESTION.includes(this.currentPath()),
   );
   protected closeMenu(trigger?: HTMLButtonElement): void {
     if (!this.menuOpen()) return;

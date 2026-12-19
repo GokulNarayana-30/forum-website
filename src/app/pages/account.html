@@ -138,8 +138,7 @@
                     </select></label
                   >
                   <label
-                    >Email <span class="optional">(optional)</span
-                    ><input
+                    >Email<input
                       name="email"
                       type="email"
                       inputmode="email"
@@ -147,6 +146,7 @@
                       [attr.maxlength]="emailMax"
                       [(ngModel)]="profileForm.email"
                       (ngModelChange)="emailChanged()"
+                      required
                       [attr.aria-invalid]="emailError() ? 'true' : null"
                       [attr.aria-describedby]="
                         emailError()
@@ -154,7 +154,7 @@
                           : 'profile-email-hint'
                       "
                     /><small id="profile-email-hint"
-                      >You can leave this empty. We send a code to confirm a new email.</small
+                      >Your booking updates, bills and reports are sent here.</small
                     >
                     @if (emailError()) {
                       <small class="field-error" id="profile-email-error" role="alert">{{
@@ -363,9 +363,9 @@
                   <dt>Email address</dt>
                   <dd>
                     {{ savedEmail() || 'Not added' }}
-                    @if (emailVerified()) {
-                      <span class="badge verified">Verified</span>
-                    } @else if (savedEmail() && !savedEmailPanel() && !store.preview()) {
+                    @if (
+                      savedEmail() && !emailVerified() && !savedEmailPanel() && !store.preview()
+                    ) {
                       <button
                         type="button"
                         class="link-button"

@@ -72,7 +72,7 @@ describe('Account notifications (quick 261201-nha)', () => {
       'Confirmations, visit updates and report notices.',
     );
     expect(rowText('email_updates')).toContain('Email updates');
-    expect(rowText('email_updates')).toContain('Booking and report updates by email.');
+    expect(rowText('email_updates')).toContain('Booking updates, bills and reports by email.');
     expect(rowText('reminders')).toContain('Reminders');
     expect(rowText('reminders')).toContain('A reminder before your visit.');
     expect(root.textContent).toContain('Choose which messages you’d like to get from Forum Labs.');

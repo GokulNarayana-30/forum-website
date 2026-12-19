@@ -15,7 +15,7 @@ export interface LegalDoc {
 
 export const PRIVACY_POLICY: LegalDoc = {
   "title": "Privacy Policy",
-  "meta": "Forum Labs · Last updated: 29 November 2026 · Version 1.2",
+  "meta": "Forum Labs · Last updated: 19 December 2026 · Version 1.3",
   "intro": [
     {
       "kind": "p",
@@ -39,7 +39,8 @@ export const PRIVACY_POLICY: LegalDoc = {
           "items": [
             "Your mobile number, verified with a one-time code (OTP) sent by SMS.",
             "If you sign in with Google: your Google account's name, email address and account identifier.",
-            "Your name, date of birth, gender and email address, if you add them.",
+            "Your email address. We need it to send you your booking updates, bills and reports.",
+            "Your name, date of birth and gender, if you add them.",
             "A patient ID that we create for you (for example FL-P-123456)."
           ]
         },
@@ -154,7 +155,7 @@ export const PRIVACY_POLICY: LegalDoc = {
           "items": [
             "<strong>To provide the service:</strong> creating your account, booking and managing home sample collections, sending a phlebotomist, collecting the sample, running the tests, and making your reports available to you.",
             "<strong>To take payments and issue refunds:</strong> processing online payments through PayU, recording payments at collection, and refunding money when a booking is cancelled or cannot be completed.",
-            "<strong>To contact you about your bookings:</strong> confirmations, phlebotomist updates and \"report ready\" messages, by SMS, email, push notification and in-app message.",
+            "<strong>To contact you about your bookings:</strong> confirmations, phlebotomist updates and \"report ready\" messages, by SMS, email, push notification and in-app message; and your bill and your report, by email.",
             "<strong>To verify your identity and keep your account secure:</strong> one-time codes, sign-in and fraud prevention.",
             "<strong>To provide support</strong> and respond to your questions and complaints, including by live chat.",
             "<strong>To meet legal obligations</strong>, including medical, tax and accounting record-keeping.",
@@ -232,7 +233,7 @@ export const PRIVACY_POLICY: LegalDoc = {
             ],
             [
               "Zoho (ZeptoMail)",
-              "Sends sign-in and booking confirmation emails",
+              "Sends sign-in emails, booking updates, bills and reports by email",
               "India"
             ],
             [
@@ -254,7 +255,11 @@ export const PRIVACY_POLICY: LegalDoc = {
         },
         {
           "kind": "p",
-          "html": "<strong>What messages contain.</strong> Push notifications, SMS and emails show only short, general text, such as a booking reference, the collection time, the amount or \"your report is ready\". They never include test names or results."
+          "html": "<strong>What messages contain.</strong> Push notifications and SMS show only short, general text, such as a booking reference, the collection time, the amount or \"your report is ready\". They never include test names or results. The text of our emails is just as short, but emails can carry two files: your bill, and, when a report is released, the report itself as a PDF."
+        },
+        {
+          "kind": "p",
+          "html": "<strong>Reports by email.</strong> The report PDF contains the patient's name, the test names and the results, and it has no password. It goes to the email address in your account, also for the family members you book for. Please give an address that only you can open, and check its spelling: an email that was sent cannot be called back. You can switch off \"Email updates\" in Notifications at any time; your reports then stay available in the app and on the website only."
         },
         {
           "kind": "p",
@@ -282,7 +287,7 @@ export const PRIVACY_POLICY: LegalDoc = {
           "items": [
             "Data travels over encrypted connections (HTTPS).",
             "Online payments are handled on PayU's checkout; card and bank details never reach our servers.",
-            "Report PDFs are kept in private storage and opened only through links that expire after a few minutes, issued to the signed-in account holder.",
+            "Report PDFs are kept in private storage. In the app and on the website they open only through links that expire after a few minutes, issued to the signed-in account holder. A released report is also sent to your email address (section 5).",
             "Every important change to bookings, payments, samples and reports is recorded in an audit log.",
             "Staff accounts have role-based permissions."
           ]
@@ -350,7 +355,7 @@ export const PRIVACY_POLICY: LegalDoc = {
           "kind": "ul",
           "items": [
             "<strong>Booking updates</strong> (confirmation, phlebotomist, report ready) are sent by push notification and, for key events, by SMS and email. You can switch off booking update notifications in Notifications. The in-app list of messages remains.",
-            "<strong>Email updates</strong> (booking and report updates by email) can be switched off separately in Notifications.",
+            "<strong>Email updates</strong> (booking updates, bills and reports by email) can be switched off separately in Notifications.",
             "<strong>Sign-in codes</strong> are always sent, because they are needed to keep your account secure.",
             "<strong>Reminders and offers</strong> are sent only if you allow them."
           ]
@@ -392,7 +397,7 @@ export const PRIVACY_POLICY: LegalDoc = {
 
 export const TERMS_OF_USE: LegalDoc = {
   "title": "Terms of Use",
-  "meta": "Forum Labs · Last updated: 29 November 2026 · Version 1.2",
+  "meta": "Forum Labs · Last updated: 19 December 2026 · Version 1.3",
   "intro": [
     {
       "kind": "p",
@@ -511,6 +516,7 @@ export const TERMS_OF_USE: LegalDoc = {
           "items": [
             "<strong>When.</strong> Reports are released after our laboratory has checked and approved them. Turnaround times shown for tests are estimates.",
             "<strong>Access.</strong> You can view and download your reports through secure links that expire after a few minutes.",
+            "<strong>By email.</strong> When a report is released we also send it as a PDF, without a password, to the email address in your account, unless you have switched off email updates. You are responsible for giving a correct address that only you can open; a report that was sent cannot be called back.",
             "<strong>Corrections.</strong> If a report is corrected, we release the updated version and tell you.",
             "<strong>After download.</strong> Keep downloaded reports safe; once a report is on your device, you are responsible for who sees it."
           ]
@@ -523,7 +529,7 @@ export const TERMS_OF_USE: LegalDoc = {
         {
           "kind": "ul",
           "items": [
-            "<strong>Booking messages.</strong> We send booking messages by SMS, email, push notification and in-app message. These include one-time codes, confirmations, phlebotomist updates and \"report ready\" messages.",
+            "<strong>Booking messages.</strong> We send booking messages by SMS, email, push notification and in-app message. These include one-time codes, confirmations, phlebotomist updates and \"report ready\" messages. Your bill and your report are sent by email.",
             "<strong>Reminders and offers.</strong> We send these only if you allow them, and you can switch them off at any time.",
             "<strong>Number registration.</strong> SMS are sent from the registered sender ID FORUML under India's DLT rules. Emails come from noreply@forumlabs.in."
           ]

@@ -137,13 +137,6 @@ export class WebsiteStore {
   readonly slot = signal<Slot | null>(null);
   readonly held = signal(false);
   readonly step = signal(0);
-  /**
-   * The optional "Get booking and report updates by email?" question (quick 261201-nha) is open:
-   * shown at Coupon & review instead of the review body, for a signed-in customer with no email.
-   */
-  readonly emailStep = signal(false);
-  /** The email question was answered (saved or skipped) in this booking. In memory only. */
-  private checkoutEmailAnswered = false;
   readonly consent = signal(false);
   readonly preparationRead = signal(false);
   /**
@@ -195,6 +188,21 @@ export class WebsiteStore {
   readonly attempt = signal<Attempt | null>(null);
   readonly holdExpires = signal(0);
   readonly signedIn = computed(() => (this.preview() ? this.demoSignedIn() : this.api.signedIn()));
+  /**
+   * Every signed-in customer needs an email (owner, 2026-12-19): true once the profile has loaded
+   * without one, and the website then asks for it on top of the page. A profile that could not be
+   * read asks nothing, so it never locks the visitor out.
+   */
+  readonly needsEmail = computed(() => {
+    const profile = this.profile();
+    return (
+      !this.preview() &&
+      this.signedIn() &&
+      !!profile &&
+      !profile.email?.trim() &&
+      !profile.pending_email?.trim()
+    );
+  });
   readonly hasIssues = computed(() => !!this.snapshot()?.issues?.length);
   readonly total = computed(
     () => this.quote()?.to_pay_paise ?? this.lines().reduce((n, l) => n + l.price_paise, 0),
@@ -237,8 +245,6 @@ export class WebsiteStore {
     this.attempt.set(null);
     this.step.set(CHECKOUT_STEP.people);
     this.consent.set(false);
-    this.emailStep.set(false);
-    this.checkoutEmailAnswered = false;
   }
   async run(action: () => Promise<void>): Promise<boolean> {
     if (this.busy()) return false;
@@ -311,7 +317,7 @@ export class WebsiteStore {
         await this.api.finishSignIn();
         try {
           await this.api.request('/me/consents/terms', 'PUT', {
-            text_version: 'terms-2026-11-v1.2',
+            text_version: 'terms-2026-12-v1.3',
           });
           await this.loadAccount();
         } catch {
@@ -584,7 +590,7 @@ export class WebsiteStore {
   async verifySignInCode(phone: string, code: string): Promise<boolean> {
     return this.run(async () => {
       await this.api.verifyPhoneOtp(phone, code);
-      await this.api.request('/me/consents/terms', 'PUT', { text_version: 'terms-2026-11-v1.2' });
+      await this.api.request('/me/consents/terms', 'PUT', { text_version: 'terms-2026-12-v1.3' });
       await this.loadAccount();
     });
   }
@@ -675,8 +681,6 @@ export class WebsiteStore {
     this.attempt.set(null);
     this.step.set(CHECKOUT_STEP.people);
     this.consent.set(false);
-    this.emailStep.set(false);
-    this.checkoutEmailAnswered = false;
     this.terms.set(false);
     this.error.set('');
     this.message.set('You have signed out.');
@@ -776,7 +780,6 @@ export class WebsiteStore {
   async next(): Promise<boolean> {
     if (this.busy() || this.attempt()) return false;
     const index = this.step();
-    let askEmail = false;
     if (index === CHECKOUT_STEP.people) {
       if (!this.lines().length || this.hasIssues()) {
         this.error.set('Resolve the cart warnings before continuing.');
@@ -800,7 +803,7 @@ export class WebsiteStore {
         const ok = await this.run(async () => {
           await this.refreshCart();
           await this.refreshPaymentPolicy();
-          askEmail = await this.needsEmailStep();
+          await this.recheckEmail();
         });
         if (!ok) return false;
         if (!this.signedIn()) {
@@ -812,72 +815,54 @@ export class WebsiteStore {
     this.error.set('');
     const target = Math.min(CHECKOUT_STEP.review, index + 1);
     this.step.set(target);
-    this.emailStep.set(askEmail && target === CHECKOUT_STEP.review);
     return true;
   }
   back(): void {
     if (this.canEdit()) {
       this.step.update((i) => Math.max(0, i - 1));
       this.consent.set(false);
-      this.emailStep.set(false);
     }
   }
   /**
-   * Whether to ask for an email before review: a signed-in live customer whose profile has none,
-   * not yet asked in this booking. Reads the profile fresh; never throws, so a failed read only
-   * skips the question and never blocks checkout.
+   * Before review, reads the profile again when it has no email here: one added elsewhere is taken
+   * over, and a missing one makes the website ask ([needsEmail]). Never throws, so a failed read
+   * never blocks checkout.
    */
-  private async needsEmailStep(): Promise<boolean> {
-    if (this.preview() || this.checkoutEmailAnswered || !this.signedIn()) return false;
+  private async recheckEmail(): Promise<void> {
     const cached = this.profile();
-    if (cached?.email?.trim()) return false;
+    if (this.preview() || !this.signedIn() || cached?.email?.trim()) return;
     try {
       const fresh = await this.api.request<Profile>('/me');
-      if (!fresh || typeof fresh !== 'object' || typeof fresh.id !== 'string') return false;
-      if (cached && cached.id !== fresh.id) return false;
-      if (!this.signedIn()) return false;
+      if (!fresh || typeof fresh !== 'object' || typeof fresh.id !== 'string') return;
+      if (!this.signedIn() || (cached && cached.id !== fresh.id)) return;
       this.profile.set(fresh);
-      return !(typeof fresh.email === 'string' && fresh.email.trim());
     } catch {
-      return false;
+      /* the booking goes on; the next page load asks again */
     }
   }
   /**
-   * Save & continue on the email question: saves only the email (PATCH /me/details keeps every
-   * other profile field) and opens review. Never shows the global error banner; the step shows
-   * its own message.
+   * Saves only the email (PATCH /me/details keeps every other profile field). It is used as soon
+   * as it is saved, with no code. Never shows the global error banner: the dialog says what
+   * happened, and never with an address in it.
    */
-  async saveCheckoutEmail(value: string): Promise<'saved' | 'pending' | 'invalid' | 'failed'> {
-    if (this.preview() || !this.emailStep() || this.busy()) return 'failed';
+  async saveEmail(value: string): Promise<'saved' | 'invalid' | 'failed'> {
+    if (this.preview() || !this.signedIn() || this.busy()) return 'failed';
     const email = value.trim();
-    if (!email || !isValidEmail(email)) return 'invalid';
+    if (!isValidEmail(email)) return 'invalid';
     const owner = this.profile()?.id ?? null;
     this.busy.set(true);
     try {
       const saved = await this.api.request<Profile>('/me/details', 'PATCH', { email });
       if (!this.signedIn() || (this.profile()?.id ?? null) !== owner) return 'failed';
-      if (saved && typeof saved === 'object' && (owner === null || saved.id === owner))
-        this.profile.set(saved);
-      else if (owner !== null) return 'failed';
-      // A new address waits for its code: the step stays open on the code panel (quick 261203-mv8).
-      if (saved && typeof saved === 'object' && saved.pending_email) return 'pending';
-      this.finishCheckoutEmail();
+      if (!saved || typeof saved !== 'object' || (owner !== null && saved.id !== owner))
+        return 'failed';
+      this.profile.set(saved);
       return 'saved';
     } catch (e) {
       return e instanceof WebsiteError && e.fields.includes('email') ? 'invalid' : 'failed';
     } finally {
       this.busy.set(false);
     }
-  }
-  /** The email question is answered (saved, or confirmed with its code): review opens. */
-  finishCheckoutEmail(): void {
-    this.checkoutEmailAnswered = true;
-    this.emailStep.set(false);
-  }
-  /** Skip on the email question: nothing is saved, review opens. */
-  skipCheckoutEmail(): void {
-    this.checkoutEmailAnswered = true;
-    this.emailStep.set(false);
   }
   async coupon(code: string): Promise<void> {
     if (!this.canEdit()) return;
@@ -982,7 +967,7 @@ export class WebsiteStore {
           !this.held() ||
           this.hasIssues() ||
           this.priceChanged() ||
-          this.emailStep()
+          this.needsEmail()
         )
           throw new WebsiteError(
             'incomplete',
@@ -1134,8 +1119,6 @@ export class WebsiteStore {
     this.held.set(false);
     this.consent.set(false);
     this.preparationRead.set(false);
-    this.emailStep.set(false);
-    this.checkoutEmailAnswered = false;
   }
   private isPaymentOwner(owner: string): boolean {
     return this.browser && !this.preview() && this.signedIn() && this.profile()?.id === owner;
@@ -1359,7 +1342,7 @@ export class WebsiteStore {
     });
   }
 
-  /** Saves the account holder's details; [email] is already trimmed, null for none (clears it). */
+  /** Saves the account holder's details; [email] is already trimmed (it can be changed, not removed). */
   async saveProfile(
     name: string,
     dob: string,

@@ -567,6 +567,7 @@ describe('SupportChat page, Help CTA, and PKCE return flow', () => {
             message: signal(''),
             ready: signal(true),
             signedIn: signedInSignal,
+            needsEmail: signal(false),
             lines: signal([]),
             initialize: vi.fn().mockResolvedValue(undefined),
             consumeSignInReturn: vi.fn().mockReturnValue(null),
