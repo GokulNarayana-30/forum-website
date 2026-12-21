@@ -54,7 +54,7 @@ describe('Booking status feedback', () => {
     request.mockResolvedValue(history());
     const fixture = await render({ ...order, refund: { state: 'pending', amount_paise: 123456 } });
     expect(fixture.nativeElement.textContent).toContain('Refund of ₹1,234.56 started');
-    expect(fixture.nativeElement.textContent).not.toContain('Refunded');
+    expect(fixture.nativeElement.textContent).not.toContain('refunded');
     fixture.componentRef.setInput('order', {
       ...order,
       refund: { state: 'done', amount_paise: 123456 },
@@ -62,7 +62,7 @@ describe('Booking status feedback', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Refunded');
+    expect(fixture.nativeElement.textContent).toContain('₹1,234.56 refunded.');
   });
 
   it('opens immediately with the booking summary and loading feedback', async () => {
@@ -554,6 +554,7 @@ describe('My bookings status button', () => {
             preview: signal(false),
             profile,
             orders: signal([]),
+            ordersState: signal('loaded'),
           },
         },
       ],

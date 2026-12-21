@@ -152,7 +152,8 @@ export interface Order {
   payment_status?: string;
   payment_method_label?: string | null;
   payu_hold_expires_at?: string;
-  refund?: { amount_paise: number; state: 'pending' | 'done' } | null;
+  /** The whole as one line, and its parts when it is more than one thing. */
+  refund?: (RefundPart & { parts?: RefundPart[] }) | null;
 }
 
 export const CUSTOMER_CANCEL_REASONS: ReadonlyArray<{ code: string; label: string }> = [
@@ -175,11 +176,36 @@ export function cancelReasonLabel(code: string | null | undefined): string {
   if (code === 'payment_issue') return 'Payment issue';
   return code.replaceAll('_', ' ');
 }
+export interface RefundPart {
+  amount_paise: number;
+  state: 'pending' | 'done';
+  /** Returns a payment too many: the booking stands. */
+  extra_payment?: boolean;
+  /** PayU refused it and the team looks at it, so no number of days can be promised. */
+  needs_review?: boolean;
+}
+
+/** One sentence for each part: a part of the booking and an extra payment are never one amount. */
 export function refundProgressText(refund: Order['refund']): string {
-  if (!refund || !Number.isSafeInteger(refund.amount_paise) || refund.amount_paise <= 0) return '';
-  if (refund.state === 'done') return 'Refunded';
+  if (!refund) return '';
+  return (refund.parts?.length ? refund.parts : [refund])
+    .map(refundPartText)
+    .filter(Boolean)
+    .join(' ');
+}
+
+function refundPartText(refund: RefundPart): string {
+  if (!Number.isSafeInteger(refund.amount_paise) || refund.amount_paise <= 0) return '';
+  const amount = money(refund.amount_paise);
+  if (refund.state === 'done')
+    return refund.extra_payment
+      ? `Your extra payment of ${amount} was refunded.`
+      : `${amount} refunded.`;
   if (refund.state !== 'pending') return '';
-  return `Refund of ${money(refund.amount_paise)} started. It usually reaches your account in 5–7 working days.`;
+  const what = `Refund of ${amount}${refund.extra_payment ? ' for an extra payment' : ''}`;
+  return refund.needs_review
+    ? `${what} is taking longer than usual. Our team is checking it.`
+    : `${what} started. It usually reaches your account in 5–7 working days.`;
 }
 
 export interface Report {

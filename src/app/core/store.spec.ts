@@ -659,6 +659,33 @@ describe('Customer website booking boundaries', () => {
       expect(store.reportsState()).toBe('failed');
     });
   });
+  it('a booking refused for a missing email asks for one, then goes through (C4)', async () => {
+    liveCheckout();
+    let email: string | undefined;
+    api.request.mockImplementation(async (path: string) => {
+      if (path === '/me') return { id: 'owner-a', name: 'Test', relation: 'self', email };
+      if (path === '/me/details') {
+        email = 'new.person@example.test';
+        return { id: 'owner-a', name: 'Test', relation: 'self', email };
+      }
+      if (path.startsWith('/checkout/attempts/')) return null;
+      if (path === '/orders')
+        return email ? { kind: 'order_placed', order } : { kind: 'email_required' };
+      return undefined;
+    });
+    expect(store.needsEmail()).toBe(false);
+    expect(await store.place()).toBe(false);
+    expect(store.needsEmail()).toBe(true);
+    expect(store.error()).toContain('Add your email address');
+    expect(store.attempt()).toBeNull();
+    expect(store.lines()).toHaveLength(1);
+
+    expect(await store.saveEmail('new.person@example.test')).toBe('saved');
+    expect(store.needsEmail()).toBe(false);
+    store.setConsent(true);
+    expect(await store.place()).toBe(true);
+    expect(store.confirmed()?.id).toBe('order-a');
+  });
   it('a blocked or closed account loses every cached private record (S2)', async () => {
     liveCheckout();
     store.orders.set([order]);

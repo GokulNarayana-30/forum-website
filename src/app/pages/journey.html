@@ -890,15 +890,30 @@
               />
             }
           } @empty {
-            <div class="empty-state">
-              <h2>
-                {{
-                  store.preview() ? 'No real bookings in preview mode.' : 'No bookings to show yet.'
-                }}
-              </h2>
-              <p>Once you book, your collection details will appear here.</p>
-              <a class="button" routerLink="/tests">Explore tests</a>
-            </div>
+            @if (store.ordersState() === 'loaded') {
+              <div class="empty-state">
+                <h2>
+                  {{
+                    store.preview()
+                      ? 'No real bookings in preview mode.'
+                      : 'No bookings to show yet.'
+                  }}
+                </h2>
+                <p>Once you book, your collection details will appear here.</p>
+                <a class="button" routerLink="/tests">Explore tests</a>
+              </div>
+            } @else if (store.ordersState() === 'failed') {
+              <div class="empty-state" role="alert">
+                <h2>We could not load your bookings.</h2>
+                <button class="button" [disabled]="store.busy()" (click)="store.loadOrders()">
+                  Try again
+                </button>
+              </div>
+            } @else {
+              <div class="empty-state" role="status">
+                <h2>Loading your bookings…</h2>
+              </div>
+            }
           }
         </div>
       }

@@ -114,6 +114,9 @@ export function appReturnLink(orderId: string | null, fallback = true): string {
           @if (message()) {
             <p class="pay-note" role="status">{{ message() }}</p>
           }
+          @if (extraRefund()) {
+            <p class="pay-note" data-testid="extra-refund">{{ extraRefund() }}</p>
+          }
           @if (booking(); as order) {
             <dl class="pay-details">
               <div>
@@ -440,6 +443,12 @@ export class PaymentStatus {
         return 'We’re confirming your payment with PayU. This usually takes a few seconds. Please don’t pay again.';
     }
   });
+  /** The booking is paid or due at collection, and money beside it goes back: say so under the answer (audit M2). */
+  protected readonly extraRefund = computed(() =>
+    ['paid', 'pay_at_collection'].includes(this.status()?.payment_state ?? '')
+      ? refundProgressText(this.booking()?.refund)
+      : '',
+  );
   protected collectionTime(order: Order): string {
     const range = order.slot_ends_at
       ? slotTimeRange({

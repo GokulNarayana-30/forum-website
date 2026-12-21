@@ -1,6 +1,6 @@
 import { isPlatformBrowser } from '@angular/common';
 import { DestroyRef, Injectable, PLATFORM_ID, effect, inject, signal, untracked } from '@angular/core';
-import { WebsiteApi, WebsiteError } from './api';
+import { SessionEndedError, WebsiteApi, WebsiteError } from './api';
 import {
   ChatReadState,
   CustomerChatBootstrap,
@@ -295,6 +295,8 @@ export class SupportChatService {
       if (!isRetryableSendError(err) && this.pendingSend?.key === idempotencyKey) {
         this.pendingSend = null;
       }
+      // The sign-in that wrote this message ended: the next visitor sees nothing of it (C2).
+      if (err instanceof SessionEndedError) return null;
       this.error.set(
         err instanceof WebsiteError
           ? err.message
@@ -381,6 +383,7 @@ export class SupportChatService {
       if (!isRetryableSendError(err) && this.pendingSend?.key === idempotencyKey) {
         this.pendingSend = null;
       }
+      if (err instanceof SessionEndedError) return null;
       this.error.set(
         err instanceof WebsiteError
           ? err.message
@@ -816,6 +819,8 @@ export class SupportChatService {
           }
           return;
         } catch {
+          // Closed for another reason meanwhile (signed out, for one): that decided the state already (C2).
+          if (epoch !== this.connectionEpoch) return;
           /* Fall through to stopped state. */
         }
       }

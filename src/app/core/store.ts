@@ -3,13 +3,20 @@ import {
   DOCUMENT,
   Injectable,
   PLATFORM_ID,
+  WritableSignal,
   computed,
   inject,
   signal,
   effect,
   untracked,
 } from '@angular/core';
-import { SafeSignInReturn, WebsiteApi, WebsiteError, isAccountUnavailable } from './api';
+import {
+  SafeSignInReturn,
+  SessionEndedError,
+  WebsiteApi,
+  WebsiteError,
+  isAccountUnavailable,
+} from './api';
 import {
   Address,
   Category,
@@ -58,7 +65,7 @@ export interface ReportLink {
   patientFirstName: string;
   testName: string;
 }
-export type ReportsState = 'idle' | 'loading' | 'loaded' | 'failed';
+export type ListState = 'idle' | 'loading' | 'loaded' | 'failed';
 /** What a 6-digit email code check came to (quick 261203-mv8). */
 export type EmailVerifyResult =
   'verified' | 'incorrect' | 'expired' | 'locked' | 'not_pending' | 'invalid' | 'failed';
@@ -153,10 +160,12 @@ export class WebsiteStore {
   /** The preparation acknowledgement is needed only for a fasting booking. */
   private readonly preparationDone = computed(() => !this.needsFasting() || this.preparationRead());
   readonly orders = signal<Order[]>([]);
+  /** Whether the bookings list is loading, loaded, or failed to load, so "no bookings" is said only when true. */
+  readonly ordersState = signal<ListState>('idle');
   readonly reports = signal<Report[]>([]);
   readonly documentLink = signal<ReportLink | null>(null);
   /** Whether the reports list is loading, loaded, or failed to load (audit I9). */
-  readonly reportsState = signal<ReportsState>('idle');
+  readonly reportsState = signal<ListState>('idle');
   readonly confirmed = signal<Order | null>(null);
   readonly previewComplete = signal(false);
   readonly demoSignedIn = signal(false);
@@ -211,6 +220,8 @@ export class WebsiteStore {
   private guestIds: string[] = [];
   private consentAt = '';
   private initPromise: Promise<void> | null = null;
+  /** Lists asked for while another action was running: each loads once, as soon as that action ends (C3). */
+  private readonly waitingLists = new Set<'orders' | 'reports'>();
 
   constructor() {
     let wasSignedIn = false;
@@ -221,8 +232,12 @@ export class WebsiteStore {
       }
       wasSignedIn = signed;
     });
+    effect(() => {
+      if (!this.busy()) untracked(() => this.loadWaitingList());
+    });
   }
   private clearPrivateState(): void {
+    this.waitingLists.clear();
     this.payuRedirecting.set(null);
     this.profile.set(null);
     this.people.set([]);
@@ -233,6 +248,7 @@ export class WebsiteStore {
     this.address.set(null);
     this.slot.set(null);
     this.orders.set([]);
+    this.ordersState.set('idle');
     this.reports.set([]);
     this.documentLink.set(null);
     this.reportsState.set('idle');
@@ -246,16 +262,22 @@ export class WebsiteStore {
     this.step.set(CHECKOUT_STEP.people);
     this.consent.set(false);
   }
-  async run(action: () => Promise<void>): Promise<boolean> {
+  /** Runs one action at a time. [keepNotice] leaves what the action before it said on screen. */
+  async run(action: () => Promise<void>, keepNotice = false): Promise<boolean> {
     if (this.busy()) return false;
     this.busy.set(true);
-    this.error.set('');
-    this.errorFields.set([]);
-    this.message.set('');
+    if (!keepNotice) {
+      this.error.set('');
+      this.errorFields.set([]);
+      this.message.set('');
+    }
     try {
       await action();
       return true;
     } catch (e) {
+      // An answer for a session that ended is dropped. Once someone else is signed in, it is not their
+      // problem either, so they see no error for it (audit 2026-12-20, C2).
+      if (e instanceof SessionEndedError && this.signedIn()) return false;
       if (isAccountUnavailable(e)) {
         // A blocked or closed account keeps nothing private on screen (audit S2).
         this.clearPrivateState();
@@ -589,7 +611,10 @@ export class WebsiteStore {
   /** Mobile sign-in, step 2: signs in, records the terms and loads the account, as Google sign-in does. */
   async verifySignInCode(phone: string, code: string): Promise<boolean> {
     return this.run(async () => {
+      const replacesSession = this.signedIn();
       await this.api.verifyPhoneOtp(phone, code);
+      // Signing in over an open session may be another person: theirs goes before anything loads (C2).
+      if (replacesSession) this.clearPrivateState();
       await this.api.request('/me/consents/terms', 'PUT', { text_version: 'terms-2026-12-v1.3' });
       await this.loadAccount();
     });
@@ -660,27 +685,7 @@ export class WebsiteStore {
     // Signs out at once and asks Supabase to revoke this session (audit S3).
     this.api.signOut();
     this.demoSignedIn.set(false);
-    this.profile.set(null);
-    this.people.set([]);
-    this.addresses.set([]);
-    this.lines.set([]);
-    this.snapshot.set(null);
-    this.quote.set(null);
-    this.address.set(null);
-    this.slot.set(null);
-    this.orders.set([]);
-    this.reports.set([]);
-    this.documentLink.set(null);
-    this.reportsState.set('idle');
-    this.confirmed.set(null);
-    this.paymentOrder.set(null);
-    this.initialPayuFeedback.set(null);
-    this.onlinePaymentEnabled.set(false);
-    this.onlinePaymentOff.set(false);
-    this.preferredPayment.set('payu');
-    this.attempt.set(null);
-    this.step.set(CHECKOUT_STEP.people);
-    this.consent.set(false);
+    this.clearPrivateState();
     this.terms.set(false);
     this.error.set('');
     this.message.set('You have signed out.');
@@ -828,9 +833,10 @@ export class WebsiteStore {
    * over, and a missing one makes the website ask ([needsEmail]). Never throws, so a failed read
    * never blocks checkout.
    */
-  private async recheckEmail(): Promise<void> {
+  private async recheckEmail(serverSaysMissing = false): Promise<void> {
     const cached = this.profile();
-    if (this.preview() || !this.signedIn() || cached?.email?.trim()) return;
+    if (this.preview() || !this.signedIn()) return;
+    if (cached?.email?.trim() && !serverSaysMissing) return;
     try {
       const fresh = await this.api.request<Profile>('/me');
       if (!fresh || typeof fresh !== 'object' || typeof fresh.id !== 'string') return;
@@ -1071,6 +1077,8 @@ export class WebsiteStore {
         this.held.set(false);
         this.step.set(CHECKOUT_STEP.slot);
       }
+      // The server found no email on the account: read it again, so the website asks for one (C4).
+      if (result.kind === 'email_required') await this.recheckEmail(true);
       const refusal: Record<string, string> = {
         slot_unavailable: 'Your selected slot is no longer available. Choose another time.',
         price_changed: 'Your total has changed. Review and accept the updated amount.',
@@ -1078,6 +1086,8 @@ export class WebsiteStore {
         mobile_required: 'Add your +91 mobile number in Account to continue.',
         mobile_not_verified:
           'Your mobile number requires verification. Please contact Forum support.',
+        email_required:
+          'Add your email address, then book again. We send your bill and reports there.',
         too_many_open_bookings:
           'You have reached the limit for upcoming unpaid bookings. Check My bookings.',
         deletion_pending: 'This account is pending deletion and cannot place bookings.',
@@ -1248,16 +1258,33 @@ export class WebsiteStore {
     }
   }
 
-  async loadOrders(): Promise<void> {
-    await this.run(async () => {
-      if (this.preview()) {
-        this.orders.set([]);
-        return;
-      }
-      this.orders.set(await this.api.request<Order[]>('/orders'));
-    });
+  /**
+   * Opening My bookings or Reports while another action runs (checkout, saving the profile) must not lose the
+   * load: the page would say "loading" for ever. The list waits its turn instead (audit 2026-12-20, C3).
+   */
+  private waitForTurn(list: 'orders' | 'reports', state: WritableSignal<ListState>): void {
+    this.waitingLists.add(list);
+    if (state() !== 'loaded') state.set('loading');
   }
-  async loadReports(): Promise<void> {
+  private loadWaitingList(): void {
+    const [next] = this.waitingLists;
+    if (!next) return;
+    this.waitingLists.delete(next);
+    // What the finished action said (a refused booking, for one) stays on screen.
+    if (next === 'orders') void this.loadOrders(true);
+    else void this.loadReports(true);
+  }
+  async loadOrders(keepNotice = false): Promise<void> {
+    if (this.busy()) return this.waitForTurn('orders', this.ordersState);
+    const ok = await this.run(async () => {
+      this.ordersState.set('loading');
+      this.orders.set(this.preview() ? [] : await this.api.request<Order[]>('/orders'));
+      this.ordersState.set('loaded');
+    }, keepNotice);
+    if (!ok && this.ordersState() === 'loading') this.ordersState.set('failed');
+  }
+  async loadReports(keepNotice = false): Promise<void> {
+    if (this.busy()) return this.waitForTurn('reports', this.reportsState);
     const ok = await this.run(async () => {
       this.documentLink.set(null);
       this.reportsState.set('loading');
@@ -1268,7 +1295,7 @@ export class WebsiteStore {
       }
       this.reports.set(await this.api.request<Report[]>('/reports'));
       this.reportsState.set('loaded');
-    });
+    }, keepNotice);
     if (!ok && this.reportsState() === 'loading') this.reportsState.set('failed');
   }
   /** Asks for a short-lived link to the displayed version of [report]; the view is logged only on click. */

@@ -69,6 +69,64 @@ describe('Website payment return', () => {
     return fixture;
   }
 
+  it.each([
+    [
+      'paid',
+      { amount_paise: 45000, state: 'pending', extra_payment: true },
+      'Refund of ₹450.00 for an extra payment started',
+    ],
+    [
+      'pay_at_collection',
+      { amount_paise: 45000, state: 'done', extra_payment: true },
+      'Your extra payment of ₹450.00 was refunded',
+    ],
+    ['paid', { amount_paise: 10000, state: 'done' }, '₹100.00 refunded.'],
+    // Audit recheck M2: ₹100 of the booking and the second payment were shown as one "₹599.00 refunded."
+    [
+      'paid',
+      {
+        amount_paise: 59900,
+        state: 'done',
+        parts: [
+          { amount_paise: 10000, state: 'done' },
+          { amount_paise: 49900, state: 'done', extra_payment: true },
+        ],
+      },
+      '₹100.00 refunded. Your extra payment of ₹499.00 was refunded.',
+    ],
+    // PayU refused it: the team has to act, so no number of days.
+    [
+      'paid',
+      { amount_paise: 10000, state: 'pending', needs_review: true },
+      'Refund of ₹100.00 is taking longer than usual. Our team is checking it.',
+    ],
+    ['paid', null, ''],
+  ])(
+    'a booking that is %s keeps its answer, with the refund below it',
+    async (state, refund, text) => {
+      read.mockResolvedValue({ ...status, payment_state: state });
+      booking.mockResolvedValue({
+        booking_ref: 'FL-2026-000022',
+        total_paise: 45000,
+        patients: [],
+        refund,
+      });
+      const fixture = mount();
+      await fixture.whenStable();
+      // The booking details load just after the status answer.
+      await new Promise((resolve) => setTimeout(resolve));
+      fixture.detectChanges();
+      const page = fixture.nativeElement as HTMLElement;
+      expect(page.querySelector('h2')?.textContent).toContain(
+        state === 'paid' ? 'Payment confirmed' : 'Pay at collection',
+      );
+      const line = page.querySelector('[data-testid="extra-refund"]')?.textContent ?? '';
+      if (text) expect(line).toContain(text);
+      else expect(line).toBe('');
+      if (text.includes('checking')) expect(line).not.toContain('working days');
+    },
+  );
+
   beforeEach(() => {
     signedIn.set(true);
     profile.set({ id: 'owner-one' });

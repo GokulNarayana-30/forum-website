@@ -12,6 +12,15 @@ export class WebsiteError extends Error {
     super(message);
   }
 }
+/**
+ * The session that asked has ended since (signed out, expired, refused, or someone else signed in), so its
+ * answer was thrown away: it belongs to nobody on this page any more (audit 2026-12-20, C2).
+ */
+export class SessionEndedError extends WebsiteError {
+  constructor() {
+    super('sign_in', 'Please sign in again to continue.');
+  }
+}
 /** What a Supabase Auth phone-code error means to the visitor. */
 export function phoneErrorMessage(code: string, status: number): string {
   if (code === 'phone_exists')
@@ -144,6 +153,11 @@ export class WebsiteApi {
     }
     this.config.set(c);
   }
+  /**
+   * One API call. A signed-in call belongs to the session that started it: when that session ends
+   * meanwhile, its answer, refusal or failure is dropped ([SessionEndedError]), so a late answer never
+   * reaches the next visitor's page and a late 401 never signs them out (audit 2026-12-20, C2).
+   */
   async request<T>(
     path: string,
     method = 'GET',
@@ -152,8 +166,18 @@ export class WebsiteApi {
     authenticated = true,
   ): Promise<T> {
     if (this.config().mode !== 'live') throw new WebsiteError('preview');
+    const session = this.sessionGeneration;
+    const checkSession = () => {
+      if (authenticated && session !== this.sessionGeneration) throw new SessionEndedError();
+    };
+    const errorBody = async () => {
+      const parsed = (await r.json().catch(() => null)) as ErrorBody | null;
+      checkSession();
+      return parsed;
+    };
     if (authenticated && (!this.token || Date.now() >= this.expiresAt - RENEW_MARGIN_MS)) {
       const outcome = await this.renewFromStore();
+      checkSession();
       if (!this.token || Date.now() >= this.expiresAt) {
         // A temporary Auth problem keeps the stored session so a retry can still renew it (audit I7).
         if (outcome === 'transient')
@@ -181,18 +205,20 @@ export class WebsiteApi {
         signal: AbortSignal.timeout(20000),
       });
     } catch {
+      checkSession();
       throw new WebsiteError(
         'network',
         'Connection interrupted. Your booking may still be processing. Retry the same request to check safely.',
       );
     }
+    checkSession();
     if (r.status === 401) {
       this.clearSession();
       throw new WebsiteError('sign_in', 'Please sign in again to continue.');
     }
     if (r.status === 403) {
       // A blocked or closed account is signed out at once (audit S2); other 403s are unchanged.
-      const denied = (await r.json().catch(() => null)) as { code?: unknown } | null;
+      const denied = await errorBody();
       if (denied?.code === 'account_blocked' || denied?.code === 'account_closed') {
         this.clearSession();
         throw new WebsiteError(denied.code, ACCOUNT_UNAVAILABLE_MESSAGE);
@@ -203,8 +229,7 @@ export class WebsiteApi {
       );
     }
     // A response body can be read only once: a 422 is parsed here and reused below (AUDIT-11).
-    const unprocessable =
-      r.status === 422 ? ((await r.json().catch(() => null)) as ErrorBody | null) : null;
+    const unprocessable = r.status === 422 ? await errorBody() : null;
     if (
       r.status === 422 &&
       method === 'POST' &&
@@ -229,9 +254,7 @@ export class WebsiteApi {
     if (!r.ok && path.startsWith('/me/email/')) {
       // The email code routes answer with their own codes; the website shows its own sentences,
       // never the server text (quick 261203-mv8).
-      const body =
-        r.status === 422 ? unprocessable : ((await r.json().catch(() => null)) as ErrorBody | null);
-      throw emailCodeError(r.status, body);
+      throw emailCodeError(r.status, r.status === 422 ? unprocessable : await errorBody());
     }
     if (!r.ok) {
       if (r.status === 422) {
@@ -259,11 +282,15 @@ export class WebsiteApi {
       );
     }
     if (r.status === 204) return undefined as T;
+    let answer: T;
     try {
-      return (await r.json()) as T;
+      answer = (await r.json()) as T;
     } catch {
+      checkSession();
       throw new WebsiteError('response');
     }
+    checkSession();
+    return answer;
   }
   async signIn(next?: string | null): Promise<void> {
     const cfg = this.config();
@@ -350,6 +377,7 @@ export class WebsiteApi {
     };
     if (typeof data.access_token !== 'string' || !Number.isFinite(data.expires_in))
       throw new WebsiteError('sign_in');
+    this.sessionGeneration++;
     this.adopt(data.access_token, data.expires_in, data.refresh_token);
   }
   consumeSignInReturn(): SafeSignInReturn | null {
@@ -364,6 +392,8 @@ export class WebsiteApi {
   /** Mobile sign-in, step 2: a right code signs the visitor in. */
   async verifyPhoneOtp(phone: string, code: string): Promise<void> {
     const data = await this.auth('/verify', 'POST', { type: 'sms', phone, token: code }, false);
+    // A new sign-in: whatever an earlier session still waits for is not this visitor's.
+    this.sessionGeneration++;
     this.adoptSession(data);
   }
   /** Mobile verification of a signed-in account (for example Google): Supabase texts a code to [phone]. */
@@ -401,8 +431,14 @@ export class WebsiteApi {
       apikey: c.publishableKey,
       'Content-Type': 'application/json',
     };
+    const session = this.sessionGeneration;
+    // A late answer (it can carry new tokens) never brings back a session that ended (C2).
+    const checkSession = () => {
+      if (withSession && session !== this.sessionGeneration) throw new SessionEndedError();
+    };
     if (withSession) {
       const token = await this.accessToken();
+      checkSession();
       if (!token) throw new WebsiteError('sign_in', 'Please sign in again to continue.');
       headers['Authorization'] = `Bearer ${token}`;
     }
@@ -418,6 +454,7 @@ export class WebsiteApi {
         signal: AbortSignal.timeout(20000),
       });
     } catch {
+      checkSession();
       throw new WebsiteError('network', 'Connection interrupted. Please try again.');
     }
     let data: Record<string, unknown> = {};
@@ -426,6 +463,7 @@ export class WebsiteApi {
     } catch {
       /* an empty answer */
     }
+    checkSession();
     if (!r.ok) {
       const code = String(data['error_code'] ?? data['code'] ?? data['error'] ?? 'unknown');
       throw new WebsiteError(code, phoneErrorMessage(code, r.status));
@@ -437,8 +475,11 @@ export class WebsiteApi {
   async accessToken(options?: { forceRefresh?: boolean }): Promise<string | null> {
     if (this.config().mode !== 'live') return null;
     let outcome: RenewOutcome | null = null;
+    const session = this.sessionGeneration;
     if (options?.forceRefresh || !this.token || Date.now() >= this.expiresAt - RENEW_MARGIN_MS) {
       outcome = await this.renewFromStore();
+      // Signed out meanwhile: the caller never gets the next visitor's token (C2).
+      if (session !== this.sessionGeneration) return null;
     }
     if (!this.token || Date.now() >= this.expiresAt) {
       // A temporary Auth problem keeps the stored session for a later try (audit I7).
@@ -484,7 +525,11 @@ export class WebsiteApi {
       /* the local sign-out already happened */
     }
   }
-  /** Bumped on every sign-out, so a renewal started before it cannot save the session again (audit S3). */
+  /**
+   * Which session this is. Bumped on every sign-out and on every new sign-in, so a renewal started before it
+   * cannot save the session again (audit S3) and an answer to the earlier session is dropped (C2). Renewing the
+   * token of the same session does not change it.
+   */
   private sessionGeneration = 0;
   clearSession(): void {
     this.sessionGeneration++;
