@@ -109,6 +109,17 @@ function emailCodeError(status: number, body: ErrorBody | null): WebsiteError {
       : 'The request was not accepted. Check your details or try again.',
   );
 }
+/** An answer that may hide a change the server already made: network, unreadable, 409 or 5xx (audit I6). */
+export function isUncertainAnswer(err: unknown): boolean {
+  if (!(err instanceof WebsiteError)) return false;
+  return (
+    err.code === 'network' ||
+    err.code === 'response' ||
+    err.code === 'http_409' ||
+    /^http_5\d\d$/.test(err.code)
+  );
+}
+
 export function isAccountUnavailable(error: unknown): boolean {
   return (
     error instanceof WebsiteError &&

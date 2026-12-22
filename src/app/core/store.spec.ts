@@ -528,12 +528,82 @@ describe('Customer website booking boundaries', () => {
   });
   it('a recovered attempt without its original consent cannot create a new POST', async () => {
     liveCheckout();
-    store.attempt.set({ key: 'chk_existing', owner: 'owner-a', body: null });
+    store.attempt.set({ key: 'chk_existing', owner: 'owner-a', body: null, startedAt: now });
     api.request.mockResolvedValue(null);
     expect(await store.place()).toBe(false);
     expect(api.request).toHaveBeenCalledTimes(1);
     expect(api.request.mock.calls[0][0]).toContain('/checkout/attempts/');
     expect(store.attempt()).not.toBeNull();
+  });
+  describe('a booking that failed does not lock the cart (audit 2026-12-22, A5)', () => {
+    /** The page loads again: the server knows the account and the cart, and no booking for the attempt. */
+    async function reload(saved: object) {
+      api.config.set({ ...api.config(), mode: 'live' });
+      api.signedIn.set(true);
+      const answers: Record<string, unknown> = {
+        '/catalog/items': [],
+        '/catalog/categories': [],
+        '/me': { id: 'owner-a', name: 'Test', email: 'owner@example.test' },
+        '/me/family': [],
+        '/me/addresses': [],
+        '/cart/snapshot': { cart: { id: 'cart-a', lines: [] }, people: [] },
+      };
+      Object.assign(api, { restoreSession: vi.fn().mockResolvedValue(true) });
+      api.request.mockImplementation(async (path: string) => answers[path] ?? null);
+      sessionStorage.setItem('forum-web-attempt', JSON.stringify(saved));
+      await store.initialize();
+    }
+    const at = (time: number) =>
+      vi.spyOn(TestBed.inject(WebsiteClock), 'now').mockReturnValue(time);
+
+    it('opens again after a refresh, once the server cannot make the booking any more', async () => {
+      await reload({ key: 'chk_existing', owner: 'owner-a', startedAt: now - 60_000 });
+      expect(store.canEdit()).toBe(false);
+      expect(await store.place()).toBe(false);
+      expect(store.error()).toContain('try again in two minutes');
+      expect(store.canEdit()).toBe(false);
+
+      at(now + 60_000);
+      expect(await store.place()).toBe(false);
+      expect(store.error()).toContain('was not placed');
+      expect(store.canEdit()).toBe(true);
+      expect(sessionStorage.getItem('forum-web-attempt')).toBeNull();
+      expect(api.request.mock.calls.filter((c) => c[1] === 'POST')).toHaveLength(0);
+    });
+
+    it('waits two minutes from the page load for an attempt saved without a time', async () => {
+      await reload({ key: 'chk_existing', owner: 'owner-a' });
+      at(now + 119_000);
+      await store.place();
+      expect(store.canEdit()).toBe(false);
+      at(now + 120_000);
+      await store.place();
+      expect(store.canEdit()).toBe(true);
+    });
+
+    it('opens again at once when the server refused the booking', async () => {
+      liveCheckout();
+      api.request
+        .mockResolvedValueOnce(null)
+        .mockRejectedValueOnce(new WebsiteError('validation_error', 'Please check cart id.'))
+        .mockResolvedValueOnce({ cart: { id: 'cart-b', lines: [] }, people: [] });
+      expect(await store.place()).toBe(false);
+      expect(store.error()).toBe('Please check cart id.');
+      expect(store.canEdit()).toBe(true);
+      expect(store.consent()).toBe(false);
+      expect(store.lines()).toEqual([]);
+    });
+
+    it.each(['network', 'response', 'http_409', 'http_500', 'http_503', 'sign_in'])(
+      'stays closed after %s, which does not say whether the booking was made',
+      async (code) => {
+        liveCheckout();
+        api.request.mockResolvedValueOnce(null).mockRejectedValueOnce(new WebsiteError(code));
+        expect(await store.place()).toBe(false);
+        expect(store.canEdit()).toBe(false);
+        expect(sessionStorage.getItem('forum-web-attempt')).not.toBeNull();
+      },
+    );
   });
   describe('report links (I3, S4, I9)', () => {
     const reportA = {

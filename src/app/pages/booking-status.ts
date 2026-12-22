@@ -14,15 +14,10 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { WebsiteApi, WebsiteError } from '../core/api';
+import { WebsiteApi, WebsiteError, isUncertainAnswer } from '../core/api';
 import { WebsiteClock } from '../core/clock';
 import { PaymentStatus } from './payment-status';
-import {
-  BookingReschedule,
-  RESCHEDULE_LIMIT_MESSAGE,
-  SlotChangeMode,
-  isUncertainAnswer,
-} from './booking-reschedule';
+import { BookingReschedule, RESCHEDULE_LIMIT_MESSAGE, SlotChangeMode } from './booking-reschedule';
 import {
   CUSTOMER_CANCEL_REASONS,
   Order,

@@ -16,6 +16,7 @@ import {
   WebsiteApi,
   WebsiteError,
   isAccountUnavailable,
+  isUncertainAnswer,
 } from './api';
 import {
   Address,
@@ -91,7 +92,11 @@ interface Attempt {
   key: string;
   owner: string;
   body: Record<string, unknown> | null;
+  /** When it was first sent, in milliseconds. */
+  startedAt: number;
 }
+/** The server makes a booking or gives up within 40 seconds, so after this time a missing one was never made. */
+const ATTEMPT_SETTLED_MS = 2 * 60_000;
 export function checkedPayuCheckoutUrl(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 1024) return null;
   let url: URL;
@@ -656,7 +661,12 @@ export class WebsiteStore {
     await this.refreshCart();
     try {
       const a = JSON.parse(sessionStorage.getItem('forum-web-attempt') ?? 'null') as Attempt | null;
-      if (a?.owner === p.id && typeof a.key === 'string') this.attempt.set({ ...a, body: null });
+      if (a?.owner === p.id && typeof a.key === 'string') {
+        // One saved without a usable time counts from now.
+        const now = this.clock.now();
+        const startedAt = Number.isFinite(a.startedAt) && a.startedAt <= now ? a.startedAt : now;
+        this.keepAttempt({ key: a.key, owner: a.owner, body: null, startedAt });
+      }
     } catch {
       /* invalid attempt ignored */
     }
@@ -996,6 +1006,7 @@ export class WebsiteStore {
         a = {
           key,
           owner: profile.id,
+          startedAt: this.clock.now(),
           body: {
             checkout_attempt_id: key,
             cart_id: q.cart_id,
@@ -1013,8 +1024,7 @@ export class WebsiteStore {
             },
           },
         };
-        sessionStorage.setItem('forum-web-attempt', JSON.stringify({ key: a.key, owner: a.owner }));
-        this.attempt.set(a);
+        this.keepAttempt(a);
       }
       if (!this.isPaymentOwner(a.owner)) throw new WebsiteError('sign_in');
       // Freeze both payload and key after an uncertain response. Edits remain blocked until resolved.
@@ -1026,24 +1036,36 @@ export class WebsiteStore {
         this.finishOrder(found);
         return;
       }
-      if (!a.body)
+      if (!a.body) {
+        if (this.clock.now() - a.startedAt < ATTEMPT_SETTLED_MS)
+          throw new WebsiteError(
+            'pending',
+            'We are still checking your earlier booking. Please try again in two minutes.',
+          );
+        // It was never made and cannot be made any more: the cart opens again (audit 2026-12-22, A5).
+        this.releaseAttempt();
         throw new WebsiteError(
-          'pending',
-          'We have not found a confirmed booking for this earlier attempt. Check My bookings or contact Forum before starting another booking.',
+          'not_booked',
+          'Your earlier booking was not placed. Check your selection, then book again.',
         );
+      }
       let result: Outcome;
       try {
         result = await this.api.request<Outcome>('/orders', 'POST', a.body, a.key);
       } catch (error) {
-        if (
-          this.isPaymentOwner(a.owner) &&
-          error instanceof WebsiteError &&
-          error.code === 'payment_choice_unavailable'
-        ) {
-          this.onlinePaymentEnabled.set(false);
-          this.onlinePaymentOff.set(true);
-          this.clearAttempt();
-          this.setConsent(false);
+        if (this.isPaymentOwner(a.owner) && error instanceof WebsiteError) {
+          if (error.code === 'payment_choice_unavailable') {
+            this.onlinePaymentEnabled.set(false);
+            this.onlinePaymentOff.set(true);
+          }
+          // A refusal means that nothing was booked, so the cart opens again (A5). A session that ended says
+          // nothing about the booking: that attempt is checked after the next sign-in.
+          if (!isUncertainAnswer(error) && error.code !== 'sign_in') {
+            this.releaseAttempt();
+            // What was refused may have changed elsewhere: show the cart as it is now.
+            if (error.code !== 'payment_choice_unavailable')
+              await this.refreshCart().catch(() => undefined);
+          }
         }
         throw error;
       }
@@ -1066,8 +1088,7 @@ export class WebsiteStore {
         }
         return;
       }
-      this.clearAttempt();
-      this.consent.set(false);
+      this.releaseAttempt();
       if (result.kind === 'price_changed' && result.current) {
         this.quote.set(result.current);
         this.priceChanged.set(true);
@@ -1099,6 +1120,17 @@ export class WebsiteStore {
           'The booking was not placed. Refresh your cart and review your details.',
       );
     });
+  }
+  /** Kept over a page load without the booking's details, because they hold the consent. */
+  private keepAttempt(a: Attempt): void {
+    const { key, owner, startedAt } = a;
+    sessionStorage.setItem('forum-web-attempt', JSON.stringify({ key, owner, startedAt }));
+    this.attempt.set(a);
+  }
+  /** Nothing was booked: the cart can change again, and a new booking needs a new consent. */
+  private releaseAttempt(): void {
+    this.clearAttempt();
+    this.setConsent(false);
   }
   private clearAttempt(): void {
     this.attempt.set(null);
