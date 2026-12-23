@@ -254,6 +254,12 @@ export class WebsiteApi {
             'Enter an email address to continue online payment.',
           );
         }
+        if (path === '/orders' && fields.some((field) => field?.path === 'cart_id')) {
+          throw new WebsiteError(
+            'cart_refused',
+            'Your cart needs a change before it can be booked. Check the tests and the details of each patient.',
+          );
+        }
         if (path === '/orders' && fields.some((field) => field?.path === 'payment_choice')) {
           throw new WebsiteError(
             'payment_choice_unavailable',

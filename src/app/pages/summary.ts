@@ -1,7 +1,7 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { WebsiteStore } from '../core/store';
-import { instant, money } from '../core/models';
+import { addressLine, instant, money } from '../core/models';
 @Component({
   selector: 'forum-summary',
   imports: [RouterLink],
@@ -69,7 +69,7 @@ import { instant, money } from '../core/models';
       @if (store.address(); as address) {
         <div class="summary-note">
           <strong>{{ address.type }}</strong>
-          <p>{{ address.house }}, {{ address.area }} · {{ address.pincode }}</p>
+          <p>{{ addressLine(address) }} · {{ address.pincode }}</p>
         </div>
       }
       @if (store.slot(); as slot) {
@@ -101,4 +101,5 @@ export class Summary {
   );
   protected readonly money = money;
   protected readonly instant = instant;
+  protected readonly addressLine = addressLine;
 }

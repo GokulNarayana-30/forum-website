@@ -31,6 +31,10 @@ import {
   PayuLaunch,
   paymentOrderId,
   paymentStates,
+  cartNotices,
+  CouponRefusal,
+  couponRefusalText,
+  PLACEMENT_REFUSALS,
   Person,
   Quote,
   Report,
@@ -55,7 +59,7 @@ interface Outcome {
   snapshot?: Snapshot;
   order?: Order;
   current?: Quote;
-  reason?: { kind: string };
+  reason?: CouponRefusal;
 }
 /** A short-lived report PDF link, bound to the one report, version and patient it was made for (audit I3). */
 export interface ReportLink {
@@ -72,9 +76,9 @@ export type EmailVerifyResult =
   'verified' | 'incorrect' | 'expired' | 'locked' | 'not_pending' | 'invalid' | 'failed';
 /** What asking for a new email code came to (quick 261203-mv8). */
 export type EmailResendResult = 'sent' | 'wait' | 'not_pending' | 'unavailable' | 'failed';
-interface Profile extends Person {
-  email?: string;
-  phone?: string;
+interface Profile extends Omit<Person, 'relation'> {
+  email?: string | null;
+  phone?: string | null;
   /** True when Supabase confirmed this same number by code (read by the API). */
   mobile_verified?: boolean;
   /** True when the saved email is proven (by code, or equal to the confirmed sign-in email). */
@@ -153,15 +157,15 @@ export class WebsiteStore {
   readonly preparationRead = signal(false);
   /**
    * Whether any test in the booking needs fasting (owner, 2026-11-22): only then is the fasting note
-   * shown and acknowledged. Live: the server's preparation summary; preview: the sample catalogue.
+   * shown and acknowledged. The server's summary says it when the hours are known, the catalogue always.
    */
-  readonly needsFasting = computed(() => {
-    const preparation = this.snapshot()?.preparation;
-    if (preparation) return preparation.fasting_required === true;
-    return this.lines().some(
-      (line) => this.items().find((item) => item.id === line.item_id)?.fasting_required === true,
-    );
-  });
+  readonly needsFasting = computed(
+    () =>
+      (this.snapshot()?.preparation?.fasting_min_hours ?? null) !== null ||
+      this.lines().some(
+        (line) => this.items().find((item) => item.id === line.item_id)?.fasting_required === true,
+      ),
+  );
   /** The preparation acknowledgement is needed only for a fasting booking. */
   private readonly preparationDone = computed(() => !this.needsFasting() || this.preparationRead());
   readonly orders = signal<Order[]>([]);
@@ -217,7 +221,11 @@ export class WebsiteStore {
       !profile.pending_email?.trim()
     );
   });
-  readonly hasIssues = computed(() => !!this.snapshot()?.issues?.length);
+  /** What the first step says about the cart; what [blocks] there keeps the visitor from booking. */
+  readonly cartNotices = computed(() =>
+    cartNotices(this.lines(), this.people(), this.snapshot()?.issues ?? []),
+  );
+  private readonly blocker = computed(() => this.cartNotices().find((notice) => notice.blocks));
   readonly total = computed(
     () => this.quote()?.to_pay_paise ?? this.lines().reduce((n, l) => n + l.price_paise, 0),
   );
@@ -299,47 +307,20 @@ export class WebsiteStore {
       this.busy.set(false);
     }
   }
+  /**
+   * Loads the tests and the visitor's account. The app start and the first page both call it, so a call after it
+   * is ready has nothing to load; after a failed start it tries again. [callback] finishes the sign-in on the page
+   * that Google returns to.
+   */
   async initialize(callback = false): Promise<void> {
-    if (this.initPromise && !callback) {
-      return this.initPromise;
-    }
-    if (callback) this.ready.set(false);
+    while (this.initPromise) await this.initPromise;
+    if (this.ready() && !callback) return;
     const runInit = this.run(async () => {
-      await this.api.configure();
+      if (!this.ready()) await this.loadCatalog();
       if (this.preview()) {
         this.ready.set(true);
         return;
       }
-      this.items.set([]);
-      this.categories.set([]);
-      const [items, categories] = this.serverCatalog
-        ? await Promise.all([this.serverCatalog.items(), this.serverCatalog.categories()])
-        : await Promise.all([
-            this.api.request<Item[]>('/catalog/items', 'GET', undefined, undefined, false),
-            this.api.request<Category[]>('/catalog/categories', 'GET', undefined, undefined, false),
-          ]);
-      if (
-        !Array.isArray(items) ||
-        !items.every(
-          (i) =>
-            typeof i.id === 'string' &&
-            typeof i.name === 'string' &&
-            Number.isInteger(i.mrp_paise) &&
-            Array.isArray(i.category_ids),
-        ) ||
-        !Array.isArray(categories)
-      )
-        throw new WebsiteError('response');
-      this.items.set(items);
-      this.categories.set(categories);
-      void this.loadBanners();
-      try {
-        const ids = JSON.parse(sessionStorage.getItem('forum-web-guest') ?? '[]');
-        if (Array.isArray(ids) && ids.every((id) => typeof id === 'string')) this.guestIds = ids;
-      } catch {
-        /* no persistent draft */
-      }
-      this.restoreGuestLines();
       if (callback) {
         await this.api.finishSignIn();
         try {
@@ -370,6 +351,41 @@ export class WebsiteStore {
       });
     this.initPromise = runInit;
     return runInit;
+  }
+  /** The settings, the public tests and packages, and what a visitor without an account had in the cart. */
+  private async loadCatalog(): Promise<void> {
+    await this.api.configure();
+    if (this.preview()) return;
+    this.items.set([]);
+    this.categories.set([]);
+    const [items, categories] = this.serverCatalog
+      ? await Promise.all([this.serverCatalog.items(), this.serverCatalog.categories()])
+      : await Promise.all([
+          this.api.request<Item[]>('/catalog/items', 'GET', undefined, undefined, false),
+          this.api.request<Category[]>('/catalog/categories', 'GET', undefined, undefined, false),
+        ]);
+    if (
+      !Array.isArray(items) ||
+      !items.every(
+        (i) =>
+          typeof i.id === 'string' &&
+          typeof i.name === 'string' &&
+          Number.isInteger(i.mrp_paise) &&
+          Array.isArray(i.category_ids),
+      ) ||
+      !Array.isArray(categories)
+    )
+      throw new WebsiteError('response');
+    this.items.set(items);
+    this.categories.set(categories);
+    void this.loadBanners();
+    try {
+      const ids = JSON.parse(sessionStorage.getItem('forum-web-guest') ?? '[]');
+      if (Array.isArray(ids) && ids.every((id) => typeof id === 'string')) this.guestIds = ids;
+    } catch {
+      /* no persistent draft */
+    }
+    this.restoreGuestLines();
   }
   /** Banners are decoration: a failure here never blocks the catalogue or shows an error. */
   async loadBanners(): Promise<void> {
@@ -588,7 +604,7 @@ export class WebsiteStore {
             pincode: '560068',
           },
         ]);
-        this.profile.set({ id: 'sample-account', name: 'Sample customer', relation: 'self' });
+        this.profile.set({ id: 'sample-account', name: 'Sample customer' });
       } else await this.api.signIn(next);
     });
   }
@@ -794,10 +810,13 @@ export class WebsiteStore {
   }
   async next(): Promise<boolean> {
     if (this.busy() || this.attempt()) return false;
+    // Cleared first: a second press for the same reason then says it again.
+    this.error.set('');
     const index = this.step();
     if (index === CHECKOUT_STEP.people) {
-      if (!this.lines().length || this.hasIssues()) {
-        this.error.set('Resolve the cart warnings before continuing.');
+      const blocker = this.blocker();
+      if (!this.lines().length || blocker) {
+        this.error.set(blocker?.text ?? 'Your cart is empty.');
         return false;
       }
       if (!this.address() || !this.days().some((d) => d.slots.length)) {
@@ -827,7 +846,6 @@ export class WebsiteStore {
         }
       }
     }
-    this.error.set('');
     const target = Math.min(CHECKOUT_STEP.review, index + 1);
     this.step.set(target);
     return true;
@@ -909,22 +927,7 @@ export class WebsiteStore {
         this.message.set('Coupon applied.');
         return;
       }
-      const reasonMessages: Record<string, string> = {
-        coupon_unknown: 'Coupon code was not recognized.',
-        coupon_expired: 'This coupon has expired.',
-        coupon_inactive: 'This coupon is not active right now.',
-        coupon_already_used: 'You have already used this coupon.',
-        coupon_limit_reached: 'This coupon has reached its redemption limit.',
-        coupon_min_subtotal:
-          'Your cart total is below the minimum amount required for this coupon.',
-        coupon_not_applicable: 'This coupon does not apply to the items in your cart.',
-      };
-      const reasonKind = r.reason?.kind ?? '';
-      throw new WebsiteError(
-        'coupon',
-        reasonMessages[reasonKind] ??
-          'This coupon could not be applied. Check its conditions or continue without it.',
-      );
+      throw new WebsiteError('coupon', couponRefusalText(r.reason));
     });
   }
   async acceptPrice(): Promise<void> {
@@ -981,7 +984,7 @@ export class WebsiteStore {
           !this.consentAt ||
           !this.preparationDone() ||
           !this.held() ||
-          this.hasIssues() ||
+          this.blocker() ||
           this.priceChanged() ||
           this.needsEmail()
         )
@@ -1065,6 +1068,8 @@ export class WebsiteStore {
             // What was refused may have changed elsewhere: show the cart as it is now.
             if (error.code !== 'payment_choice_unavailable')
               await this.refreshCart().catch(() => undefined);
+            // What keeps the cart from being booked is said, and put right, on the first step.
+            if (this.blocker()) this.step.set(CHECKOUT_STEP.people);
           }
         }
         throw error;
@@ -1100,23 +1105,9 @@ export class WebsiteStore {
       }
       // The server found no email on the account: read it again, so the website asks for one (C4).
       if (result.kind === 'email_required') await this.recheckEmail(true);
-      const refusal: Record<string, string> = {
-        slot_unavailable: 'Your selected slot is no longer available. Choose another time.',
-        price_changed: 'Your total has changed. Review and accept the updated amount.',
-        not_serviceable: 'Collection is not available at this address.',
-        mobile_required: 'Add your +91 mobile number in Account to continue.',
-        mobile_not_verified:
-          'Your mobile number requires verification. Please contact Forum support.',
-        email_required:
-          'Add your email address, then book again. We send your bill and reports there.',
-        too_many_open_bookings:
-          'You have reached the limit for upcoming unpaid bookings. Check My bookings.',
-        deletion_pending: 'This account is pending deletion and cannot place bookings.',
-        coupon_exhausted: 'This coupon is no longer available. Remove it and review your total.',
-      };
       throw new WebsiteError(
         result.kind,
-        refusal[result.kind] ??
+        (PLACEMENT_REFUSALS as Record<string, string | undefined>)[result.kind] ??
           'The booking was not placed. Refresh your cart and review your details.',
       );
     });
@@ -1388,10 +1379,10 @@ export class WebsiteStore {
     }
   }
   private patchProfile(
-    name: string | undefined,
+    name: Person['name'],
     email: string | null,
-    dob: string | undefined,
-    gender: string | undefined,
+    dob: Person['date_of_birth'],
+    gender: Person['gender'],
   ) {
     return this.api.request<Profile>('/me', 'PATCH', {
       name: name ?? null,

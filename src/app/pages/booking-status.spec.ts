@@ -65,6 +65,17 @@ describe('Booking status feedback', () => {
     expect(fixture.nativeElement.textContent).toContain('₹1,234.56 refunded.');
   });
 
+  it('shows the collection address as the server sends it', async () => {
+    request.mockResolvedValue(history());
+    const fixture = await render({
+      ...order,
+      address: { type: 'home', line: 'Flat 101, 1st Main Road, Indiranagar', pincode: '560038' },
+    });
+    expect(fixture.nativeElement.textContent).toContain(
+      'Address: Flat 101, 1st Main Road, Indiranagar · 560038',
+    );
+  });
+
   it('opens immediately with the booking summary and loading feedback', async () => {
     request.mockReturnValue(new Promise(() => {}));
     const fixture = await render();

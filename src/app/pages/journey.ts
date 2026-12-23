@@ -1,8 +1,10 @@
 import { isPlatformBrowser } from '@angular/common';
 import {
   Component,
+  Injector,
   PLATFORM_ID,
   RESPONSE_INIT,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -20,6 +22,7 @@ import {
   Detail,
   Item,
   Order,
+  addressLine,
   detailMetaDescription,
   image,
   itemImage,
@@ -71,6 +74,7 @@ export class Journey {
   protected readonly store = inject(WebsiteStore);
   private readonly chat = inject(SupportChatService);
   private readonly platformId = inject(PLATFORM_ID);
+  private readonly injector = inject(Injector);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly title = inject(Title);
@@ -92,6 +96,7 @@ export class Journey {
   );
   protected readonly money = money;
   protected readonly instant = instant;
+  protected readonly addressLine = addressLine;
   protected readonly image = image;
   protected readonly itemImage = itemImage;
   protected readonly itemPrice = itemPrice;
@@ -105,8 +110,8 @@ export class Journey {
     const preparation = this.store.snapshot()?.preparation;
     if (preparation)
       return {
-        min: preparation.fasting_hours_min ?? null,
-        max: preparation.fasting_hours_max ?? null,
+        min: preparation.fasting_min_hours ?? null,
+        max: preparation.fasting_max_hours ?? null,
       };
     const fasting = this.store
       .lines()
@@ -227,6 +232,11 @@ export class Journey {
         !this.store.preparationRead();
       if (open && isPlatformBrowser(this.platformId)) untracked(() => this.fastingOpen.set(true));
     });
+    // On the checkout a refusal is said far above the buttons: unseen, pressing one looks like nothing happened.
+    effect(() => {
+      const reason = this.view() === 'checkout' && this.store.error();
+      if (reason) untracked(() => this.showRefusal(reason));
+    });
     effect(() => {
       const signedIn = this.store.signedIn();
       const view = this.view();
@@ -317,6 +327,17 @@ export class Journey {
     const heading = document.getElementById('checkout-step-heading');
     heading?.focus({ preventScroll: true });
     heading?.scrollIntoView({ block: 'start' });
+  }
+  /** Brings [reason] into view: next to the patients when it is said there, else at the top of the page. */
+  private showRefusal(reason: string): void {
+    afterNextRender(
+      () => {
+        const places = document.querySelectorAll('.feedback.error, .checkout-layout .inline-error');
+        const nearest = [...places].reverse().find((place) => place.textContent?.includes(reason));
+        nearest?.scrollIntoView?.({ block: 'center' });
+      },
+      { injector: this.injector },
+    );
   }
   protected async next(): Promise<void> {
     if (await this.store.next()) this.focusStep();

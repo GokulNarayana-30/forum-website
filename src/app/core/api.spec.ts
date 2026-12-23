@@ -92,6 +92,20 @@ describe('Website network boundaries', () => {
       message: 'Please check slot id and try again.',
     });
   });
+  it('POST /orders 422 on the cart speaks of the cart, not of a "cart id" (audit 2026-12-23)', async () => {
+    live();
+    fakeFetch.mockResolvedValue(
+      new Response(JSON.stringify({ details: { fields: [{ path: 'cart_id' }] } }), {
+        status: 422,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    await expect(api.request('/orders', 'POST', {}, 'key-1', false)).rejects.toMatchObject({
+      code: 'cart_refused',
+      message:
+        'Your cart needs a change before it can be booked. Check the tests and the details of each patient.',
+    });
+  });
   it('POST /orders 422 on payment_choice and a PayU attempt 422 on email keep their own messages', async () => {
     live();
     const unprocessable = (path: string) =>

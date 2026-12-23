@@ -151,11 +151,11 @@ export class Account {
         });
     });
   }
-  protected label(value?: string): string {
+  protected label(value?: string | null): string {
     if (!value) return 'Not added';
     return value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' ');
   }
-  protected birthDate(value?: string): string {
+  protected birthDate(value?: string | null): string {
     if (!value) return 'Not added';
     const [year, month, day] = value.split('-');
     return `${day} / ${month} / ${year}`;

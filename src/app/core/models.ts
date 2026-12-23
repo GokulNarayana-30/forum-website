@@ -29,27 +29,35 @@ export interface Detail {
   description: string | null;
   preparation: string[];
   parameters: { name: string }[];
-  inclusions: { test_id?: string; item_id?: string; name: string; parameter_count?: number }[];
+  inclusions: { test_id?: string; name: string; parameter_count?: number }[];
   faqs: { question: string; answer: string }[];
 }
 export interface Person {
   id: string;
-  name?: string;
+  /** Null for the account holder until they say. */
+  name?: string | null;
   relation: string;
-  date_of_birth?: string;
-  gender?: string;
+  date_of_birth?: string | null;
+  gender?: string | null;
 }
 export interface Address {
   id: string;
   type: string;
   house: string;
-  street?: string;
+  street?: string | null;
   area: string;
   pincode: string;
-  landmark?: string;
-  access_notes?: string;
+  landmark?: string | null;
+  access_notes?: string | null;
   latitude?: number | null;
   longitude?: number | null;
+}
+/** A saved address on one line, as the server writes it on the booking: "Flat 101, 1st Main Road, Indiranagar". */
+export function addressLine(a: Pick<Address, 'house' | 'street' | 'area'>): string {
+  return [a.house, a.street, a.area]
+    .map((part) => part?.trim())
+    .filter(Boolean)
+    .join(', ');
 }
 export interface Line {
   id: string;
@@ -71,19 +79,152 @@ export interface Quote {
   expires_at: string;
   applied_coupon?: { code: string; saving_paise: number } | null;
 }
+/** What the server found wrong, or worth knowing, with one line of the cart. Only the last two stop a booking. */
+export type CartIssue =
+  | {
+      kind: 'included_in_package';
+      line_id: string;
+      package_line_id: string;
+      package_name: string;
+      test_name: string;
+      person_id: string;
+    }
+  | {
+      kind: 'not_eligible';
+      line_id: string;
+      person_id: string;
+      reason: string;
+      rule: { gender?: string; min_age_years?: number | null; max_age_years?: number | null };
+      alternative_item_id?: string | null;
+      alternative_name?: string | null;
+    }
+  | { kind: 'needs_person_details'; line_id: string; person_id: string };
+/** One thing to know about the cart before booking it, and what puts it right. */
+export interface CartNotice {
+  text: string;
+  /** The server refuses the booking until this is put right. Without it, it is only good to know. */
+  blocks: boolean;
+  /** Completing the patient's details, or taking this line out. */
+  fix: 'details' | Line;
+}
+const NEEDED_DETAILS = [
+  ['name', 'name'],
+  ['date_of_birth', 'date of birth'],
+  ['gender', 'gender'],
+] as const;
+
+/** Who a test is for, for the middle of a sentence: "women", "ages 18 and above". */
+function eligibilityText({ reason, rule }: CartIssue & { kind: 'not_eligible' }): string {
+  const { min_age_years: min, max_age_years: max } = rule;
+  if (reason === 'women_only') return 'women';
+  if (reason === 'men_only') return 'men';
+  if (min != null && max != null) return `ages ${min} to ${max}`;
+  if (min != null) return `ages ${min} and above`;
+  return max != null ? `ages ${max} and under` : 'other patients';
+}
+
+/**
+ * What the first checkout step says about the cart. The server takes a booking only when everyone on it has a
+ * name, a date of birth and a gender, so what is missing is asked for here and not at the last step.
+ */
+export function cartNotices(lines: Line[], people: Person[], issues: CartIssue[]): CartNotice[] {
+  const notices: CartNotice[] = [];
+  const asked = new Set<string>();
+  const askDetails = (personId: string, missing: string[]) => {
+    const name = people.find((p) => p.id === personId)?.name?.trim();
+    const whose = personId === 'me' ? 'your' : name ? `${name}’s` : 'the patient’s';
+    const list = new Intl.ListFormat('en-IN', { type: 'conjunction' }).format(missing);
+    asked.add(personId);
+    notices.push({ text: `Add ${whose} ${list} before you book.`, blocks: true, fix: 'details' });
+  };
+  for (const person of people) {
+    if (!lines.some((line) => line.person_id === person.id)) continue;
+    const missing = NEEDED_DETAILS.filter(([field]) => !person[field]?.trim());
+    if (missing.length)
+      askDetails(
+        person.id,
+        missing.map(([, label]) => label),
+      );
+  }
+  for (const issue of issues) {
+    const line = lines.find((l) => l.id === issue.line_id);
+    if (!line) continue;
+    const who = people.find((p) => p.id === issue.person_id)?.name?.trim() || 'you';
+    if (issue.kind === 'needs_person_details') {
+      if (!asked.has(issue.person_id)) askDetails(issue.person_id, ['date of birth', 'gender']);
+    } else if (issue.kind === 'not_eligible')
+      notices.push({
+        text: `${line.item_name} is for ${eligibilityText(issue)}, so it can’t be booked for ${who}.`,
+        blocks: true,
+        fix: line,
+      });
+    else if (issue.kind === 'included_in_package')
+      notices.push({
+        text: `${issue.test_name} is already part of ${issue.package_name} for ${who}.`,
+        blocks: false,
+        fix: line,
+      });
+  }
+  return notices;
+}
+
+/** Why a coupon was refused. */
+export interface CouponRefusal {
+  kind:
+    | 'coupon_expired'
+    | 'coupon_minimum_not_reached'
+    | 'coupon_not_valid_for_tests'
+    | 'coupon_already_used'
+    | 'coupon_exhausted'
+    | 'coupon_unknown';
+  shortfall_paise?: number;
+}
+export function couponRefusalText(reason: CouponRefusal | undefined): string {
+  switch (reason?.kind) {
+    case 'coupon_expired':
+      return 'This coupon has expired.';
+    case 'coupon_minimum_not_reached':
+      return `Add ${money(reason.shortfall_paise ?? 0)} more to use this coupon.`;
+    case 'coupon_not_valid_for_tests':
+      return 'This coupon isn’t valid for the tests in your cart.';
+    case 'coupon_already_used':
+      return 'You’ve already used this coupon.';
+    case 'coupon_exhausted':
+      return 'This coupon has been used up.';
+    case 'coupon_unknown':
+      return 'We don’t recognise this code. Check it and try again.';
+    default:
+      return 'This coupon could not be applied. Check its conditions or continue without it.';
+  }
+}
+/** What the customer reads when a booking is refused: every answer of the server except `order_placed`. */
+export const PLACEMENT_REFUSALS = {
+  slot_unavailable: 'Your selected slot is no longer available. Choose another time.',
+  price_changed: 'Your total has changed. Review and accept the updated amount.',
+  not_serviceable: 'Collection is not available at this address.',
+  mobile_required: 'Add your +91 mobile number in Account to continue.',
+  mobile_not_verified: 'Your mobile number requires verification. Please contact Forum support.',
+  email_required: 'Add your email address, then book again. We send your bill and reports there.',
+  too_many_open_bookings:
+    'You have reached the limit for upcoming unpaid bookings. Check My bookings.',
+  deletion_pending: 'This account is pending deletion and cannot place bookings.',
+  coupon_exhausted: 'This coupon has been used up. Remove it and review your total.',
+  coupon_already_used: 'You’ve already used this coupon. Remove it and review your total.',
+  coupon_unknown: 'This coupon is no longer valid. Remove it and review your total.',
+};
 export interface Snapshot {
   cart: { id: string; lines: Line[] };
   people: Person[];
-  quote?: { kind: string; quote?: Quote; current?: Quote };
-  dropped_coupon?: { code: string; reason?: { kind: string } } | null;
-  issues?: { kind: string; line_id: string; reason?: string; test_name?: string }[];
+  quote?: { kind: string; quote?: Quote; current?: Quote } | null;
+  dropped_coupon?: { code: string; reason?: CouponRefusal } | null;
+  issues?: CartIssue[];
   preparation?: {
-    fasting_required?: boolean;
-    fasting_hours_min?: number;
-    fasting_hours_max?: number;
+    /** Null when nothing in the cart needs fasting. */
+    fasting_min_hours?: number | null;
+    fasting_max_hours?: number | null;
     instructions?: string[];
     confirmation_pending?: boolean;
-  };
+  } | null;
 }
 export interface Slot {
   id: string;
@@ -136,19 +277,18 @@ export interface Order {
   booking_ref: string;
   status: string;
   total_paise: number;
-  slot_starts_at?: string;
-  slot_ends_at?: string;
+  slot_starts_at?: string | null;
+  slot_ends_at?: string | null;
   patients: { id: string; first_name: string; relation: string }[];
   lines?: { test_name: string; amount_paise: number }[];
+  /** Where the sample is collected, as it was when the booking was made. */
   address?: {
-    house: string;
-    street?: string | null;
-    area: string;
+    type: string;
+    line: string;
     pincode: string;
-    landmark?: string | null;
+    access_notes?: string | null;
+    address_id?: string | null;
   } | null;
-  can_cancel?: boolean;
-  cancel_reason_code?: string | null;
   payment_status?: string;
   payment_method_label?: string | null;
   payu_hold_expires_at?: string;
@@ -214,7 +354,7 @@ export interface Report {
   test_name: string;
   status: string;
   version: number;
-  released_at?: string;
+  released_at?: string | null;
 }
 export interface Config {
   mode: 'preview' | 'live';
@@ -231,7 +371,7 @@ export function money(paise: number): string {
     maximumFractionDigits: 2,
   }).format(paise / 100);
 }
-export function instant(value?: string): string {
+export function instant(value?: string | null): string {
   return value
     ? new Intl.DateTimeFormat('en-IN', {
         timeZone: 'Asia/Kolkata',

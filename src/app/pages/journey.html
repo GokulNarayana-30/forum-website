@@ -273,7 +273,9 @@
             >
               {{ contains(d.item) ? 'Added to cart ✓' : 'Add to cart' }}</button
             ><a class="text-link" routerLink="/cart">View your cart →</a>
-            <p class="hint">Pay by cash or UPI at collection.</p>
+            <p class="hint">
+              Pay online securely with PayU, or pay the phlebotomist by cash or UPI at collection.
+            </p>
           </aside>
         </div>
       } @else {
@@ -506,10 +508,21 @@
                       >
                     </div>
                   }
-                  @for (issue of store.snapshot()?.issues ?? []; track $index) {
-                    <p class="inline-error">
-                      This cart needs attention: {{ issue.kind.replaceAll('_', ' ') }}. Complete
-                      patient details in Account or change the selection.
+                  @for (notice of store.cartNotices(); track notice.text) {
+                    <p [class]="notice.blocks ? 'inline-error' : 'notice-box'">
+                      {{ notice.text }}
+                      @if (notice.fix === 'details') {
+                        <a class="text-link" routerLink="/account">Add details</a>
+                      } @else {
+                        <button
+                          type="button"
+                          class="text-link"
+                          [disabled]="!store.canEdit()"
+                          (click)="store.remove(notice.fix)"
+                        >
+                          Remove {{ notice.fix.item_name }}
+                        </button>
+                      }
                     </p>
                   }
                   <a class="text-link" routerLink="/account">Manage patient details & family →</a>
@@ -524,7 +537,7 @@
                         (click)="store.chooseAddress(address.id)"
                       >
                         <strong>{{ address.type }}</strong
-                        ><span>{{ address.house }}, {{ address.street }} {{ address.area }}</span
+                        ><span>{{ addressLine(address) }}</span
                         ><span>{{ address.pincode }}</span>
                       </button>
                     } @empty {
@@ -674,10 +687,9 @@
                   </div>
                   <div class="review-block">
                     <h3>Collection address</h3>
-                    <p>
-                      {{ store.address()?.house }}, {{ store.address()?.area }} ·
-                      {{ store.address()?.pincode }}
-                    </p>
+                    @if (store.address(); as address) {
+                      <p>{{ addressLine(address) }} · {{ address.pincode }}</p>
+                    }
                   </div>
                   <div class="review-block">
                     <h3>Collection time</h3>
@@ -790,13 +802,14 @@
                 }
               </div>
             </section>
-            <forum-online-off-dialog
-              [open]="onlineOffOpen()"
-              (book)="bookAtCollection()"
-              (dismissed)="onlineOffOpen.set(false)"
-            />
             <forum-summary />
           </div>
+          <!-- Outside the two columns: inside, it took the summary's place next to the form. -->
+          <forum-online-off-dialog
+            [open]="onlineOffOpen()"
+            (book)="bookAtCollection()"
+            (dismissed)="onlineOffOpen.set(false)"
+          />
         }
       }
     }

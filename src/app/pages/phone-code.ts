@@ -231,7 +231,7 @@ const RESEND_SECONDS = 30;
 export class PhoneCode implements OnDestroy {
   protected readonly store = inject(WebsiteStore);
   readonly mode = input<'sign-in' | 'verify'>('sign-in');
-  readonly initialNumber = input<string | undefined>(undefined);
+  readonly initialNumber = input<string | null | undefined>(undefined);
   /** Sign-in needs the terms box ticked first; verifying a number does not. */
   readonly canSend = input(true);
   readonly done = output<void>();

@@ -59,14 +59,7 @@ interface Tracking {
     }
     <p>Collection: {{ instant(order().slot_starts_at) }}</p>
     @if (order().address; as addr) {
-      <p class="hint">
-        Address: {{ addr.house }}
-        @if (addr.street) {
-          , {{ addr.street }}
-        }
-        , {{ addr.area }} ·
-        {{ addr.pincode }}
-      </p>
+      <p class="hint">Address: {{ addr.line }} · {{ addr.pincode }}</p>
     }
     @if (order().patients.length) {
       <p class="hint">Patients: {{ patientNames() }}</p>
@@ -294,23 +287,20 @@ export class BookingStatus {
   protected readonly onlinePending = computed(
     () => this.order().payment_status === 'payment_pending',
   );
-  protected readonly cancelReasonText = computed(() => {
-    const code =
-      this.order().cancel_reason_code ??
-      this.tracking()?.events.find((e) => e.kind === 'cancelled' && e.reason_code)?.reason_code;
-    return cancelReasonLabel(code);
-  });
+  protected readonly cancelReasonText = computed(() =>
+    cancelReasonLabel(
+      this.tracking()?.events.find((e) => e.kind === 'cancelled' && e.reason_code)?.reason_code,
+    ),
+  );
   /**
    * Eligibility is the server's tracking answer, as for a reschedule (deep audit L6). The status list only
    * stands in while that answer is loading or could not be read; the server checks the cancel call again.
    */
   protected readonly canCancelOrder = computed(() => {
-    const o = this.order();
-    if (o.can_cancel === false) return false;
     const answer = this.tracking()?.actions?.cancel;
     if (answer) return answer === 'allowed';
     return ['payment_pending', 'confirmed', 'phlebotomist_assigned', 'collection_failed'].includes(
-      o.status,
+      this.order().status,
     );
   });
   /** Why there is no Cancel button, when support can still help. */

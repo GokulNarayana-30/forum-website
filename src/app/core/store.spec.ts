@@ -3,7 +3,7 @@ import { signal } from '@angular/core';
 import { WebsiteStore } from './store';
 import { WebsiteApi, WebsiteError } from './api';
 import { WebsiteClock } from './clock';
-import { CHECKOUT_STEP, Config, Order, steps } from './models';
+import { CHECKOUT_STEP, CartIssue, Config, Line, Order, Person, Snapshot, steps } from './models';
 
 describe('Customer website booking boundaries', () => {
   const now = Date.parse('2026-11-02T06:00:00Z');
@@ -59,7 +59,6 @@ describe('Customer website booking boundaries', () => {
     store.profile.set({
       id: 'owner-a',
       name: 'Test',
-      relation: 'self',
       email: 'owner@example.test',
     });
     store.lines.set([
@@ -208,7 +207,7 @@ describe('Customer website booking boundaries', () => {
   it('a booking with no fasting test needs no preparation tick to continue or to book', async () => {
     liveCheckout();
     store.preparationRead.set(false);
-    store.snapshot.set({ preparation: { fasting_required: false, instructions: [] } } as never);
+    store.snapshot.set({ preparation: { fasting_min_hours: null, instructions: [] } } as never);
     expect(store.needsFasting()).toBe(false);
     store.step.set(CHECKOUT_STEP.slot);
     api.request.mockResolvedValue({
@@ -222,7 +221,7 @@ describe('Customer website booking boundaries', () => {
   it('a Continue at the time step that ends signed out says why (AUDIT-6b)', async () => {
     liveCheckout();
     store.preparationRead.set(true);
-    store.snapshot.set({ preparation: { fasting_required: false, instructions: [] } } as never);
+    store.snapshot.set({ preparation: { fasting_min_hours: null, instructions: [] } } as never);
     store.step.set(CHECKOUT_STEP.slot);
     api.request.mockImplementation(async () => {
       api.signedIn.set(false);
@@ -236,12 +235,27 @@ describe('Customer website booking boundaries', () => {
     liveCheckout();
     store.preparationRead.set(false);
     store.snapshot.set({
-      preparation: { fasting_required: true, fasting_hours_min: 10, fasting_hours_max: 12 },
+      preparation: { fasting_min_hours: 10, fasting_max_hours: 12 },
     } as never);
     expect(store.needsFasting()).toBe(true);
     store.step.set(CHECKOUT_STEP.slot);
     expect(await store.next()).toBe(false);
     expect(store.step()).toBe(CHECKOUT_STEP.slot);
+  });
+  it('a test that needs fasting without stated hours still needs the note', async () => {
+    liveCheckout();
+    store.snapshot.set({ preparation: { fasting_min_hours: null, instructions: [] } } as never);
+    store.items.set([
+      {
+        id: 'test-1',
+        name: 'Fasting glucose',
+        kind: 'test',
+        category_ids: [],
+        mrp_paise: 1000,
+        fasting_required: true,
+      },
+    ]);
+    expect(store.needsFasting()).toBe(true);
   });
   it('places a live booking using server quote IDs and total, never client amounts', async () => {
     liveCheckout();
@@ -322,7 +336,6 @@ describe('Customer website booking boundaries', () => {
     store.profile.set({
       id: 'owner-a',
       name: 'Account name',
-      relation: 'self',
       date_of_birth: '1999-01-01',
       gender: 'female',
     });
@@ -376,7 +389,7 @@ describe('Customer website booking boundaries', () => {
 
   it('a typed PayU email that comes back verified goes on to PayU (quick 261203-mv8)', async () => {
     liveCheckout();
-    store.profile.set({ id: 'owner-a', name: 'Account name', relation: 'self' });
+    store.profile.set({ id: 'owner-a', name: 'Account name' });
     api.request
       .mockResolvedValueOnce({ ...store.profile(), email: 'me@example.test', email_verified: true })
       .mockResolvedValueOnce({ kind: 'payu_checkout_pending' });
@@ -855,6 +868,195 @@ describe('Customer website booking boundaries', () => {
     });
   });
 
+  describe('What stops a booking is said on the first step (audit 2026-12-23)', () => {
+    const line = (id: string, name: string, person = 'me'): Line => ({
+      id,
+      item_id: 'item-' + id,
+      item_name: name,
+      person_id: person,
+      price_paise: 10000,
+      mrp_paise: 10000,
+      kind: 'test',
+    });
+    const me: Person = {
+      id: 'me',
+      relation: 'self',
+      name: 'Ravi',
+      date_of_birth: '1990-01-01',
+      gender: 'male',
+    };
+    const cart = (extra: Partial<Snapshot>): Snapshot => ({
+      cart: { id: 'cart-a', lines: [line('cbc', 'CBC')] },
+      people: [me],
+      ...extra,
+    });
+    /** On the first step, with an address that has times. */
+    async function firstStep(snapshot: Snapshot) {
+      liveCheckout();
+      store.days.set([{ day_key: '2026-11-05', slots: [store.slot()!] }]);
+      api.request.mockResolvedValueOnce(snapshot);
+      await store.refreshCart();
+    }
+    const overlap: CartIssue = {
+      kind: 'included_in_package',
+      line_id: 'cbc',
+      package_line_id: 'full',
+      package_name: 'Full Body Checkup',
+      test_name: 'CBC',
+      person_id: 'me',
+    };
+
+    it('a customer without details is told what to add, and cannot go on without it', async () => {
+      await firstStep(
+        cart({
+          people: [{ id: 'me', relation: 'self', name: null, date_of_birth: null, gender: null }],
+          issues: [{ kind: 'needs_person_details', line_id: 'cbc', person_id: 'me' }],
+        }),
+      );
+      expect(store.cartNotices()).toEqual([
+        {
+          text: 'Add your name, date of birth and gender before you book.',
+          blocks: true,
+          fix: 'details',
+        },
+      ]);
+      expect(await store.next()).toBe(false);
+      expect(store.error()).toBe('Add your name, date of birth and gender before you book.');
+      expect(store.step()).toBe(CHECKOUT_STEP.people);
+    });
+
+    it('asks only for what is missing, and only for the people on the booking', async () => {
+      await firstStep(
+        cart({
+          cart: { id: 'cart-a', lines: [line('cbc', 'CBC', 'fam-1')] },
+          people: [
+            { ...me, gender: null },
+            { ...me, id: 'fam-1', relation: 'spouse', name: 'Asha', date_of_birth: null },
+          ],
+        }),
+      );
+      expect(store.cartNotices().map((n) => n.text)).toEqual([
+        'Add Asha’s date of birth before you book.',
+      ]);
+    });
+
+    it('a test that is already in a package of the cart is said, but does not stop the booking', async () => {
+      await firstStep(cart({ issues: [overlap] }));
+      expect(store.cartNotices()).toEqual([
+        {
+          text: 'CBC is already part of Full Body Checkup for Ravi.',
+          blocks: false,
+          fix: line('cbc', 'CBC'),
+        },
+      ]);
+      expect(await store.next()).toBe(true);
+      expect(store.step()).toBe(CHECKOUT_STEP.slot);
+    });
+
+    it('a test that this patient cannot take stops the booking, with the reason', async () => {
+      const rule = { gender: 'female', min_age_years: 18, max_age_years: null };
+      const issue: CartIssue = {
+        kind: 'not_eligible',
+        line_id: 'cbc',
+        person_id: 'me',
+        reason: 'women_only',
+        rule,
+      };
+      const textFor = async (extra: Partial<CartIssue>) => {
+        await firstStep(cart({ issues: [{ ...issue, ...extra } as CartIssue] }));
+        return store.cartNotices()[0]?.text;
+      };
+      expect(await textFor({})).toBe('CBC is for women, so it can’t be booked for Ravi.');
+      expect(await store.next()).toBe(false);
+      expect(store.error()).toBe('CBC is for women, so it can’t be booked for Ravi.');
+      expect(await textFor({ reason: 'too_young' } as Partial<CartIssue>)).toBe(
+        'CBC is for ages 18 and above, so it can’t be booked for Ravi.',
+      );
+    });
+
+    it('a booking that the server refuses for the cart goes back to the step that says why', async () => {
+      liveCheckout();
+      store.step.set(CHECKOUT_STEP.review);
+      api.request
+        .mockResolvedValueOnce(null)
+        .mockRejectedValueOnce(new WebsiteError('cart_refused', 'Your cart needs a change.'))
+        .mockResolvedValueOnce(cart({ people: [{ ...me, gender: null }] }));
+      expect(await store.place()).toBe(false);
+      expect(store.error()).toBe('Your cart needs a change.');
+      expect(store.step()).toBe(CHECKOUT_STEP.people);
+      expect(store.cartNotices()[0]?.text).toBe('Add your gender before you book.');
+    });
+  });
+
+  describe('The start of a page loads everything once (audit 2026-12-23)', () => {
+    const answers: Record<string, unknown> = {
+      '/catalog/items': [{ id: 'tst-cbc', name: 'CBC', mrp_paise: 100, category_ids: [] }],
+      '/catalog/categories': [],
+      '/me': { id: 'owner-a', name: 'Test', email: 'owner@example.test' },
+      '/me/family': [],
+      '/me/addresses': [],
+      '/cart/snapshot': { cart: { id: 'cart-a', lines: [] }, people: [] },
+    };
+    const reads = (path: string) => api.request.mock.calls.filter((c) => c[0] === path).length;
+    const session = { restoreSession: vi.fn(), finishSignIn: vi.fn() };
+    beforeEach(() => {
+      api.config.set({ ...api.config(), mode: 'live' });
+      api.request.mockImplementation(async (path: string) => answers[path] ?? null);
+      session.restoreSession.mockReset().mockImplementation(async () => {
+        api.signedIn.set(true);
+        return true;
+      });
+      session.finishSignIn.mockReset().mockImplementation(async () => api.signedIn.set(true));
+      Object.assign(api, session);
+    });
+
+    it('the app start and the first page together read the tests and the account once', async () => {
+      await store.initialize();
+      await store.initialize();
+      expect(store.ready()).toBe(true);
+      for (const path of ['/catalog/items', '/catalog/categories', '/home', '/me'])
+        expect(reads(path), path).toBe(1);
+    });
+
+    it('two calls at the same time also read once', async () => {
+      await Promise.all([store.initialize(), store.initialize()]);
+      expect(reads('/catalog/items')).toBe(1);
+    });
+
+    it('coming back from Google finishes the sign-in and keeps the tests on screen', async () => {
+      session.restoreSession.mockResolvedValue(false);
+      await store.initialize();
+      const signIn = store.initialize(true);
+      expect(store.items()).toHaveLength(1);
+      await signIn;
+      expect(session.finishSignIn).toHaveBeenCalledTimes(1);
+      expect(store.profile()?.id).toBe('owner-a');
+      expect(reads('/catalog/items')).toBe(1);
+      expect(reads('/me')).toBe(1);
+    });
+
+    it('a start without a connection is tried again', async () => {
+      api.request.mockRejectedValueOnce(new WebsiteError('network', 'Offline'));
+      await store.initialize();
+      expect(store.ready()).toBe(false);
+      expect(store.error()).toBe('Offline');
+      await store.initialize();
+      expect(store.ready()).toBe(true);
+      expect(store.error()).toBe('');
+      expect(store.items()).toHaveLength(1);
+    });
+
+    it('a sign-in that failed leaves the website usable', async () => {
+      session.restoreSession.mockResolvedValue(false);
+      session.finishSignIn.mockRejectedValue(new WebsiteError('sign_in', 'Sign-in expired.'));
+      await store.initialize();
+      await store.initialize(true);
+      expect(store.error()).toBe('Sign-in expired.');
+      expect(store.ready()).toBe(true);
+      expect(store.signedIn()).toBe(false);
+    });
+  });
+
   describe('Coupons, pincode alerts, address edits, and account deletions', () => {
     it('coupon("") handles raw Snapshot returned by DELETE /cart/coupon', async () => {
       liveCheckout();
@@ -869,16 +1071,38 @@ describe('Customer website booking boundaries', () => {
       expect(store.quote()?.discount_paise).toBe(0);
     });
 
-    it('coupon rejection preserves existing quote and surfaces reason message', async () => {
+    it.each([
+      [
+        { kind: 'coupon_minimum_not_reached', shortfall_paise: 45000 },
+        'Add ₹450.00 more to use this coupon.',
+      ],
+      [
+        { kind: 'coupon_not_valid_for_tests' },
+        'This coupon isn’t valid for the tests in your cart.',
+      ],
+      [{ kind: 'coupon_expired' }, 'This coupon has expired.'],
+      [{ kind: 'coupon_already_used' }, 'You’ve already used this coupon.'],
+      [{ kind: 'coupon_exhausted' }, 'This coupon has been used up.'],
+      [{ kind: 'coupon_unknown' }, 'We don’t recognise this code. Check it and try again.'],
+      [{ kind: 'a_later_reason' }, 'This coupon could not be applied.'],
+    ])('a refused coupon says why and keeps the quote: %o', async (reason, message) => {
       liveCheckout();
       const beforeQuote = store.quote();
-      api.request.mockResolvedValueOnce({
-        kind: 'coupon_rejected',
-        reason: { kind: 'coupon_min_subtotal' },
-      });
+      api.request.mockResolvedValueOnce({ kind: 'coupon_rejected', reason });
       await store.coupon('SAVE100');
       expect(store.quote()).toEqual(beforeQuote);
-      expect(store.error()).toContain('minimum amount');
+      expect(store.error()).toContain(message);
+    });
+
+    it('a coupon that the server refuses with the booking says why, too', async () => {
+      liveCheckout();
+      api.request
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ kind: 'coupon_already_used' });
+      expect(await store.place()).toBe(false);
+      expect(store.error()).toBe(
+        'You’ve already used this coupon. Remove it and review your total.',
+      );
     });
 
     it('deleteFamily and deleteAddress handle removed and blocked_by_active_booking cleanly', async () => {
@@ -1272,7 +1496,7 @@ describe('Customer website booking boundaries', () => {
     it('drops an answer that arrives after the account changed', async () => {
       liveCheckout();
       api.request.mockImplementationOnce(async () => {
-        store.profile.set({ id: 'owner-b', name: 'Other', relation: 'self' });
+        store.profile.set({ id: 'owner-b', name: 'Other' });
         return server;
       });
       await expect(store.setNotificationPreference('reminders', true)).rejects.toMatchObject({
@@ -1283,7 +1507,7 @@ describe('Customer website booking boundaries', () => {
       liveCheckout();
       store.profile.set(null);
       api.request.mockImplementationOnce(async () => {
-        store.profile.set({ id: 'owner-a', name: 'Test', relation: 'self' });
+        store.profile.set({ id: 'owner-a', name: 'Test' });
         return server;
       });
       expect(await store.notificationPreferences()).toEqual({
@@ -1295,7 +1519,7 @@ describe('Customer website booking boundaries', () => {
     it('a real account switch (owner A to owner B) is still refused with sign_in', async () => {
       liveCheckout();
       api.request.mockImplementationOnce(async () => {
-        store.profile.set({ id: 'owner-b', name: 'Other', relation: 'self' });
+        store.profile.set({ id: 'owner-b', name: 'Other' });
         return server;
       });
       await expect(store.notificationPreferences()).rejects.toMatchObject({ code: 'sign_in' });
