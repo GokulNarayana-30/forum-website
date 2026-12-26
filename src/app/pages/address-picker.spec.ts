@@ -257,6 +257,26 @@ describe('Address picker', () => {
         'do not collect samples at this pincode yet',
       );
     });
+
+    it.each([
+      ['the fee alone without a free limit', {}, 'Collection fee ₹50.00', 'free on orders'],
+      [
+        'the fee and from when it is free',
+        { free_collection_from_paise: 35000 },
+        'Collection fee ₹50.00, free on orders of ₹350.00 or more',
+        'NaN',
+      ],
+    ])('shows %s', async (_name, limit, shown, notShown) => {
+      request.mockResolvedValue({ ...PLACE, collection_fee_paise: 5000, ...limit });
+      const fixture = await render();
+      fixture.componentInstance['choose'](SUGGESTION);
+      await vi.advanceTimersByTimeAsync(0);
+      fixture.detectChanges();
+      const text = root(fixture).querySelector('.picked')?.textContent;
+      expect(text).toContain(shown);
+      expect(text).not.toContain(notShown);
+      expect(located).toEqual([{ ...PLACE, collection_fee_paise: 5000, ...limit }]);
+    });
   });
 
   describe('with a Maps key', () => {

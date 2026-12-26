@@ -47,6 +47,12 @@ import { addressLine, instant, money } from '../core/models';
         <p>
           <span>Collection fee</span><span>{{ money(quote.collection_fee_paise) }}</span>
         </p>
+        @if (
+          quote.collection_fee_paise > 0 && store.snapshot()?.collection?.free_from_paise;
+          as from
+        ) {
+          <p class="hint">Collection is free on orders of {{ money(from) }} or more.</p>
+        }
         <p>
           <span>Taxes</span><span>{{ money(quote.taxes_paise) }}</span>
         </p>

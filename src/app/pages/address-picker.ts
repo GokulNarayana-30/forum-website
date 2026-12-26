@@ -24,6 +24,8 @@ export interface PickedLocation {
   formatted_address: string;
   serviceable: boolean;
   collection_fee_paise: number | null;
+  /** Only while collection is free from an order amount on; the fee is then for orders below it. */
+  free_collection_from_paise?: number;
 }
 interface Suggestion {
   place_id: string;
@@ -259,6 +261,9 @@ export class AddressPicker implements OnDestroy {
       collection_fee_paise: Number.isInteger(body.collection_fee_paise)
         ? (body.collection_fee_paise as number)
         : null,
+      ...(Number.isInteger(body.free_collection_from_paise)
+        ? { free_collection_from_paise: body.free_collection_from_paise }
+        : {}),
     };
   }
 

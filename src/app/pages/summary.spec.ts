@@ -15,7 +15,7 @@ const quote = {
 describe('Order summary follows the chosen payment (16.2 review)', () => {
   const choice = signal<'payu' | 'pay_at_collection'>('payu');
 
-  function mount() {
+  function mount(fee = 0, collection?: { free_from_paise?: number | null }) {
     TestBed.configureTestingModule({
       imports: [Summary],
       providers: [
@@ -24,7 +24,8 @@ describe('Order summary follows the chosen payment (16.2 review)', () => {
           provide: WebsiteStore,
           useValue: {
             preview: signal(false),
-            quote: signal(quote),
+            quote: signal({ ...quote, collection_fee_paise: fee }),
+            snapshot: signal({ collection }),
             total: signal(45000),
             lines: signal([]),
             address: signal(null),
@@ -54,5 +55,15 @@ describe('Order summary follows the chosen payment (16.2 review)', () => {
     const text = mount().textContent ?? '';
     expect(text).toContain('Pay at collection');
     expect(text).toContain('No online payment is needed');
+  });
+
+  it('says from which order amount collection is free, only while a fee is charged', () => {
+    expect(mount(5000, { free_from_paise: 35000 }).textContent).toContain(
+      'Collection is free on orders of ₹350.00 or more.',
+    );
+    TestBed.resetTestingModule();
+    expect(mount(0, { free_from_paise: 35000 }).textContent).not.toContain('Collection is free');
+    TestBed.resetTestingModule();
+    expect(mount(5000, {}).textContent).not.toContain('Collection is free');
   });
 });

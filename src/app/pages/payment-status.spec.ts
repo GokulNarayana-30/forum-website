@@ -100,6 +100,21 @@ describe('Website payment return', () => {
       { amount_paise: 10000, state: 'pending', needs_review: true },
       'Refund of ₹100.00 is taking longer than usual. Our team is checking it.',
     ],
+    // Paid at collection: there is no payment method to send it to (audit APP-2).
+    [
+      'paid',
+      {
+        amount_paise: 30000,
+        state: 'pending',
+        needs_review: true,
+        by_hand: true,
+        parts: [
+          { amount_paise: 30000, state: 'pending', needs_review: true, by_hand: true },
+          { amount_paise: 15000, state: 'done', by_hand: true },
+        ],
+      },
+      'We will return ₹300.00 to you in cash or by UPI. ₹150.00 refunded.',
+    ],
     ['paid', null, ''],
   ])(
     'a booking that is %s keeps its answer, with the refund below it',

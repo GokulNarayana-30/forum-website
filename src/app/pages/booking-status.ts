@@ -308,9 +308,13 @@ export class BookingStatus {
     const answer = this.tracking()?.actions?.cancel;
     if (answer === 'after_cutoff')
       return 'It is too close to the collection time to cancel or change it online. Please contact support.';
-    if (answer === 'not_available' && this.order().status === 'recollection_required')
+    if (answer !== 'not_available') return '';
+    if (this.order().status === 'recollection_required')
       return 'To cancel this booking instead, please contact support.';
-    return '';
+    // A sample was already taken, so support looks at what is refunded.
+    return ['confirmed', 'phlebotomist_assigned', 'collection_failed'].includes(this.order().status)
+      ? 'To cancel this booking, please contact support.'
+      : '';
   });
   /** A free new collection after a failed visit or a sample the lab could not use (deep audit H4). */
   protected readonly canRecollect = computed(

@@ -70,7 +70,14 @@
           : 'We do not collect samples at this pincode yet.'
       }}</span>
       @if (place.collection_fee_paise) {
-        <span>Collection fee {{ price(place.collection_fee_paise) }}</span>
+        <span
+          >Collection fee {{ price(place.collection_fee_paise)
+          }}{{
+            place.free_collection_from_paise
+              ? ', free on orders of ' + price(place.free_collection_from_paise) + ' or more'
+              : ''
+          }}</span
+        >
       }
     </div>
   }

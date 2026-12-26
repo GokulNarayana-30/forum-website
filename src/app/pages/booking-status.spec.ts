@@ -390,6 +390,16 @@ describe('Booking status feedback', () => {
       expect(text(fixture)).toContain('To cancel this booking instead, please contact support.');
     });
 
+    it.each(['confirmed', 'phlebotomist_assigned', 'collection_failed'])(
+      'once a sample was taken, support cancels a booking that is %s (audit JRN-3)',
+      async (status) => {
+        allow({ cancel: 'not_available', reschedule: 'allowed', recollection: 'not_available' });
+        const fixture = await render({ ...order, status });
+        expect(buttonWith(fixture, 'Cancel booking')).toBeUndefined();
+        expect(text(fixture)).toContain('To cancel this booking, please contact support.');
+      },
+    );
+
     it('a visit that did not take place offers a new collection and a cancel', async () => {
       allow({ cancel: 'allowed', reschedule: 'not_available', recollection: 'allowed' });
       const fixture = await render({ ...order, status: 'collection_failed' });

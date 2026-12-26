@@ -218,6 +218,8 @@ export interface Snapshot {
   quote?: { kind: string; quote?: Quote; current?: Quote } | null;
   dropped_coupon?: { code: string; reason?: CouponRefusal } | null;
   issues?: CartIssue[];
+  /** Where the sample is collected. free_from_paise only while collection is free from an order amount on. */
+  collection?: { free_from_paise?: number | null } | null;
   preparation?: {
     /** Null when nothing in the cart needs fasting. */
     fasting_min_hours?: number | null;
@@ -321,8 +323,10 @@ export interface RefundPart {
   state: 'pending' | 'done';
   /** Returns a payment too many: the booking stands. */
   extra_payment?: boolean;
-  /** PayU refused it and the team looks at it, so no number of days can be promised. */
+  /** The team has to act first, so no number of days can be promised: PayU refused it, or it goes back by hand. */
   needs_review?: boolean;
+  /** It was paid at collection, so the hospital gives it back in cash or by UPI. */
+  by_hand?: boolean;
 }
 
 /** One sentence for each part: a part of the booking and an extra payment are never one amount. */
@@ -342,6 +346,7 @@ function refundPartText(refund: RefundPart): string {
       ? `Your extra payment of ${amount} was refunded.`
       : `${amount} refunded.`;
   if (refund.state !== 'pending') return '';
+  if (refund.by_hand) return `We will return ${amount} to you in cash or by UPI.`;
   const what = `Refund of ${amount}${refund.extra_payment ? ' for an extra payment' : ''}`;
   return refund.needs_review
     ? `${what} is taking longer than usual. Our team is checking it.`
