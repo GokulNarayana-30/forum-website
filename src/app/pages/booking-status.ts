@@ -485,7 +485,7 @@ export class BookingStatus {
   }
 
   protected label(value: string): string {
-    const text = value.replaceAll('_', ' ');
+    const text = value === 'handed_over' ? 'handed over at the lab' : value.replaceAll('_', ' ');
     return text.charAt(0).toUpperCase() + text.slice(1);
   }
 

@@ -65,6 +65,24 @@ describe('Booking status feedback', () => {
     expect(fixture.nativeElement.textContent).toContain('₹1,234.56 refunded.');
   });
 
+  it('says when the phlebotomist gave the samples to the lab', async () => {
+    request.mockResolvedValue({
+      order_id: order.id,
+      events: [
+        { kind: 'collected', at: '2026-11-03T03:00:00Z' },
+        { kind: 'handed_over', at: '2026-11-03T05:10:00Z' },
+        { kind: 'received_by_lab', at: '2026-11-03T05:20:00Z' },
+      ],
+    });
+    const fixture = await render({ ...order, status: 'received_by_lab' });
+    const steps = [...fixture.nativeElement.querySelectorAll('ol[aria-label="Booking updates"] strong')];
+    expect(steps.map((step: Element) => step.textContent)).toEqual([
+      'Collected',
+      'Handed over at the lab',
+      'Received by lab',
+    ]);
+  });
+
   it('shows the collection address as the server sends it', async () => {
     request.mockResolvedValue(history());
     const fixture = await render({
