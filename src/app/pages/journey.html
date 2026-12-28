@@ -439,6 +439,8 @@
           <p>Sign in before choosing patients and a collection address.</p>
           <a class="button" routerLink="/sign-in">Continue to sign-in →</a>
         </div>
+      } @else if (store.payuClosed()) {
+        <div class="empty-state" role="status"><h1>Opening your booking…</h1></div>
       } @else if (!store.lines().length && !store.attempt()) {
         <div class="empty-state">
           <h1>Your cart is empty.</h1>
@@ -810,6 +812,7 @@
             (book)="bookAtCollection()"
             (dismissed)="onlineOffOpen.set(false)"
           />
+          <forum-coupon-offer-dialog />
         }
       }
     }

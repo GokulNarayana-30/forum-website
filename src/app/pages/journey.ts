@@ -10,6 +10,7 @@ import {
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
@@ -19,6 +20,7 @@ import { SafeSignInReturn, safeSignInReturn } from '../core/api';
 import { WebsiteStore } from '../core/store';
 import { SupportChatService } from '../core/support-chat.service';
 import {
+  CouponOffer,
   Detail,
   Item,
   Order,
@@ -42,6 +44,7 @@ import { Account } from './account';
 import { PhoneCode } from './phone-code';
 import { FastingDialog } from './fasting-dialog';
 import { OnlineOffDialog } from './online-off-dialog';
+import { CouponOfferDialog } from './coupon-offer-dialog';
 import { EmailVerifyPrompt } from './email-verify-prompt';
 import { LegalDocument } from './legal-document';
 import { PRIVACY_POLICY, TERMS_OF_USE } from './legal-text';
@@ -60,6 +63,7 @@ const INDEXABLE_VIEWS = ['tests', 'detail', 'help', 'privacy', 'terms', 'delete-
     PhoneCode,
     FastingDialog,
     OnlineOffDialog,
+    CouponOfferDialog,
     EmailVerifyPrompt,
     LegalDocument,
     ReportsList,
@@ -106,6 +110,9 @@ export class Journey {
   protected readonly fastingOpen = signal(false);
   /** Online payment is down: Confirm asks first (owner, 2026-11-23). */
   protected readonly onlineOffOpen = signal(false);
+  /** The coupon that saves the most on this cart, read on the last step; null when there is none to offer. */
+  private readonly coupon = signal<CouponOffer | null>(null);
+  private readonly couponWindow = viewChild(CouponOfferDialog);
   protected readonly fastingHours = computed(() => {
     const preparation = this.store.snapshot()?.preparation;
     if (preparation)
@@ -232,6 +239,26 @@ export class Journey {
         !this.store.preparationRead();
       if (open && isPlatformBrowser(this.platformId)) untracked(() => this.fastingOpen.set(true));
     });
+    // The last step looks up the coupon for the window, quietly and in time: Back never waits for it.
+    effect((onCleanup) => {
+      const lastStep = this.view() === 'checkout' && this.store.step() === CHECKOUT_STEP.review;
+      const quote = lastStep ? this.store.quote() : null;
+      let outdated = false;
+      onCleanup(() => (outdated = true));
+      untracked(() => {
+        this.coupon.set(null);
+        if (!quote || quote.applied_coupon || this.store.checkoutCouponOffered) return;
+        void this.store.cartCoupon().then((coupon) => {
+          if (!outdated) this.coupon.set(coupon);
+        });
+      });
+    });
+    // Back from PayU: the cart is empty by now, but a booking waits for its payment. The payment page takes
+    // the place of the finished checkout, so the next Back does not lead to an empty cart first.
+    effect(() => {
+      const orderId = this.store.payuClosed();
+      if (orderId) untracked(() => void this.openPayment(orderId, this.view() === 'checkout'));
+    });
     // On the checkout a refusal is said far above the buttons: unseen, pressing one looks like nothing happened.
     effect(() => {
       const reason = this.view() === 'checkout' && this.store.error();
@@ -293,10 +320,13 @@ export class Journey {
    * saying "Taking you to secure payment". Show the booking's payment status instead.
    */
   protected onPageShow(event: PageTransitionEvent): void {
-    const orderId = this.store.payuRedirecting();
-    if (!event.persisted || !orderId) return;
-    this.store.payuRedirecting.set(null);
-    void this.router.navigate(['/payment-status'], { queryParams: { order: orderId } });
+    if (event.persisted) this.store.backFromPayu();
+  }
+  private openPayment(orderId: string, replaceUrl = false): Promise<boolean> {
+    return this.router.navigate(['/payment-status'], {
+      queryParams: { order: orderId },
+      replaceUrl,
+    });
   }
   protected async place(): Promise<void> {
     if (this.store.showOnlinePaymentOff()) {
@@ -316,7 +346,7 @@ export class Journey {
     const payment = this.store.paymentOrder();
     if (payment) {
       if (this.store.initialPayuFeedback()?.kind !== 'redirected') {
-        await this.router.navigate(['/payment-status'], { queryParams: { order: payment.id } });
+        await this.openPayment(payment.id);
       }
       return;
     }
@@ -342,9 +372,31 @@ export class Journey {
   protected async next(): Promise<void> {
     if (await this.store.next()) this.focusStep();
   }
-  protected back(): void {
+  protected async back(): Promise<void> {
+    if (await this.stayWithCoupon()) return;
     this.store.back();
     this.focusStep();
+  }
+  /**
+   * Back from the last step offers the coupon that saves the most, once in a checkout (owner, 2026-12-28).
+   * Only this button asks: a website that holds up the browser's own Back counts as spam for Google
+   * (Search spam policies, "back button hijacking").
+   */
+  private async stayWithCoupon(): Promise<boolean> {
+    const offer = this.coupon();
+    const window = this.couponWindow();
+    if (window?.asking()) return true;
+    if (!offer || !window || this.store.checkoutCouponOffered || this.store.priceChanged())
+      return false;
+    this.store.checkoutCouponOffered = true;
+    const choice = await window.ask({
+      offer,
+      useLabel: 'Use coupon',
+      declineLabel: 'Go back',
+      use: async ({ code }) => ((await this.store.takeCoupon(code)) ? 'used' : { offer: null }),
+    });
+    if (choice === 'used') this.focusStep();
+    return choice !== 'declined';
   }
   /** My bookings asks to verify the email: the code flow is in My account. */
   protected openAccount(): void {

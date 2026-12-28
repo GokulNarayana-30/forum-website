@@ -197,6 +197,23 @@ export function couponRefusalText(reason: CouponRefusal | undefined): string {
       return 'This coupon could not be applied. Check its conditions or continue without it.';
   }
 }
+/** A coupon that the customer can take now, with the price without it and with it. Every amount is the server's. */
+export interface CouponOffer {
+  code: string;
+  saving_paise: number;
+  price_before_paise: number;
+  to_pay_paise: number;
+}
+/** [value] as an offer. Null when it is none, or when it would not make the booking cheaper. */
+export function readCouponOffer(value: unknown): CouponOffer | null {
+  const offer = value as CouponOffer | null | undefined;
+  if (typeof offer?.code !== 'string' || !offer.code) return null;
+  const { code, saving_paise, price_before_paise, to_pay_paise } = offer;
+  const readable = [saving_paise, price_before_paise, to_pay_paise].every(Number.isSafeInteger);
+  return readable && to_pay_paise < price_before_paise
+    ? { code, saving_paise, price_before_paise, to_pay_paise }
+    : null;
+}
 /** What the customer reads when a booking is refused: every answer of the server except `order_placed`. */
 export const PLACEMENT_REFUSALS = {
   slot_unavailable: 'Your selected slot is no longer available. Choose another time.',
@@ -375,6 +392,10 @@ export function money(paise: number): string {
     currency: 'INR',
     maximumFractionDigits: 2,
   }).format(paise / 100);
+}
+/** The same amount without ".00": the short sentences of a window say ₹899, and ₹899.50 when there are paise. */
+export function rupees(paise: number): string {
+  return money(paise).replace(/\.00$/, '');
 }
 export function instant(value?: string | null): string {
   return value

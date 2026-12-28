@@ -32,8 +32,10 @@ import {
   paymentOrderId,
   paymentStates,
   cartNotices,
+  CouponOffer,
   CouponRefusal,
   couponRefusalText,
+  readCouponOffer,
   PLACEMENT_REFUSALS,
   Person,
   Quote,
@@ -51,6 +53,7 @@ import {
 } from './models';
 import { WebsiteClock } from './clock';
 import { isValidEmail } from './email';
+import { forgetPayuTab, forgetPayuTrip, keepPayuTrip, leftPayuWithBack } from './payu-tab';
 import { previewCatalog } from './preview-catalog';
 import { SERVER_CATALOG } from './server-catalog';
 
@@ -74,6 +77,13 @@ export type ListState = 'idle' | 'loading' | 'loaded' | 'failed';
 /** What a 6-digit email code check came to (quick 261203-mv8). */
 export type EmailVerifyResult =
   'verified' | 'incorrect' | 'expired' | 'locked' | 'not_pending' | 'invalid' | 'failed';
+/** What the server says to a coupon for a booking that waits for its payment (owner, 2026-12-28). */
+export type BookingCouponResult =
+  | { kind: 'added'; coupon: CouponOffer }
+  /** Nothing was changed: the offer is another one now, or there is none any more. */
+  | { kind: 'changed'; coupon: CouponOffer | null }
+  /** PayU has not said yet whether the last payment went through. */
+  | { kind: 'checking' };
 /** What asking for a new email code came to (quick 261203-mv8). */
 export type EmailResendResult = 'sent' | 'wait' | 'not_pending' | 'unavailable' | 'failed';
 interface Profile extends Omit<Person, 'relation'> {
@@ -202,6 +212,13 @@ export class WebsiteStore {
    * seconds instead of "Your cart is empty" (owner, 2026-11-22).
    */
   readonly payuRedirecting = signal<string | null>(null);
+  /**
+   * The unpaid booking whose PayU page the customer closed or left with Back: its payment page is shown,
+   * and offers a coupon by itself there (owner, 2026-12-28).
+   */
+  readonly payuClosed = signal<string | null>(null);
+  /** The coupon window came up in this checkout already. */
+  checkoutCouponOffered = false;
   private readonly launchingOrders = new Set<string>();
   readonly attempt = signal<Attempt | null>(null);
   readonly holdExpires = signal(0);
@@ -252,6 +269,9 @@ export class WebsiteStore {
   private clearPrivateState(): void {
     this.waitingLists.clear();
     this.payuRedirecting.set(null);
+    this.payuClosed.set(null);
+    this.checkoutCouponOffered = false;
+    forgetPayuTab();
     this.profile.set(null);
     this.people.set([]);
     this.addresses.set([]);
@@ -657,6 +677,9 @@ export class WebsiteStore {
     this.onlinePaymentEnabled.set(false);
     const p = await this.api.request<Profile>('/me');
     this.profile.set(p);
+    // On Back from PayU the browser may load the website again: the cart is empty then, but a booking waits.
+    const unpaid = leftPayuWithBack(p.id);
+    if (unpaid) this.payuClosed.set(paymentOrderId(unpaid));
     const [family, addresses] = await Promise.all([
       this.api.request<Person[]>('/me/family'),
       this.api.request<Address[]>('/me/addresses'),
@@ -920,15 +943,46 @@ export class WebsiteStore {
         this.message.set('Coupon removed.');
         return;
       }
-      const r = await this.api.request<Outcome>('/cart/coupon', 'PUT', { code: trimmed });
-      if (r.kind === 'coupon_applied' && r.snapshot) {
-        this.invalidate();
-        this.applySnapshot(r.snapshot);
-        this.message.set('Coupon applied.');
-        return;
-      }
-      throw new WebsiteError('coupon', couponRefusalText(r.reason));
+      const refusal = await this.putCoupon(trimmed);
+      if (refusal) throw new WebsiteError('coupon', refusal);
     });
+  }
+  /** Adds [code] to the cart. Answers why not when the server refuses it. */
+  private async putCoupon(code: string): Promise<string> {
+    const r = await this.api.request<Outcome>('/cart/coupon', 'PUT', { code });
+    if (r.kind !== 'coupon_applied' || !r.snapshot) return couponRefusalText(r.reason);
+    this.invalidate();
+    this.applySnapshot(r.snapshot);
+    this.message.set('Coupon applied.');
+    return '';
+  }
+  /** The coupon that saves the most on the cart as it is now; null when there is none, or it could not be read. */
+  async cartCoupon(): Promise<CouponOffer | null> {
+    const quote = this.quote();
+    if (this.preview() || !this.signedIn() || !quote || quote.applied_coupon) return null;
+    try {
+      const offers = await this.api.request<{ best?: boolean }[]>('/coupons');
+      const best = offers.find((offer) => offer.best);
+      return best ? readCouponOffer({ ...best, price_before_paise: quote.to_pay_paise }) : null;
+    } catch {
+      return null;
+    }
+  }
+  /**
+   * The same as [coupon], for the coupon window, which says itself what happened: false when the coupon is
+   * gone. Throws when the server could not be asked.
+   */
+  async takeCoupon(code: string): Promise<boolean> {
+    if (!this.canEdit()) throw new WebsiteError('busy');
+    let refusal = '';
+    const answered = await this.run(async () => {
+      refusal = await this.putCoupon(code);
+    });
+    if (!answered) {
+      if (this.signedIn()) this.error.set('');
+      throw new WebsiteError('coupon');
+    }
+    return !refusal;
   }
   async acceptPrice(): Promise<void> {
     await this.run(async () => {
@@ -1142,6 +1196,7 @@ export class WebsiteStore {
     this.confirmed.set(online ? null : o);
     this.paymentOrder.set(online ? o : null);
     this.initialPayuFeedback.set(null);
+    this.checkoutCouponOffered = false;
     this.lines.set([]);
     this.quote.set(null);
     this.snapshot.set(null);
@@ -1227,6 +1282,48 @@ export class WebsiteStore {
     return result;
   }
 
+  /** The coupon that saves the most on a booking that waits for its payment; null when there is none, or it could not be read. */
+  async bookingCoupon(orderId: string): Promise<CouponOffer | null> {
+    try {
+      const path = this.payuPath(orderId);
+      const owner = this.profile()?.id ?? '';
+      const answer = await this.api.request<{ offer?: unknown }>(path + '/coupon');
+      return this.isPaymentOwner(owner) ? readCouponOffer(answer?.offer) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Adds [offer] to such a booking. The server asks PayU first whether the last payment went through. */
+  async addBookingCoupon(orderId: string, offer: CouponOffer): Promise<BookingCouponResult> {
+    const path = this.payuPath(orderId);
+    const owner = this.profile()?.id ?? '';
+    const answer = await this.api.request<{ kind: string; coupon?: unknown; offer?: unknown }>(
+      path + '/coupon',
+      'POST',
+      { code: offer.code, to_pay_paise: offer.to_pay_paise },
+    );
+    const coupon = readCouponOffer(answer?.coupon);
+    if (!this.isPaymentOwner(owner)) throw new WebsiteError('sign_in');
+    if (answer?.kind === 'coupon_added' && coupon) return { kind: 'added', coupon };
+    if (answer?.kind === 'payu_checkout_pending') return { kind: 'checking' };
+    if (answer?.kind === 'offer_changed')
+      return { kind: 'changed', coupon: readCouponOffer(answer.offer) };
+    if (['payment_not_due', 'payu_unavailable'].includes(answer?.kind))
+      return { kind: 'changed', coupon: null };
+    throw new WebsiteError('response');
+  }
+
+  /** The browser brought back the page from which PayU was opened. True when a booking waits for its payment. */
+  backFromPayu(): boolean {
+    const orderId = this.payuRedirecting();
+    if (!orderId) return false;
+    this.payuRedirecting.set(null);
+    forgetPayuTrip();
+    this.payuClosed.set(paymentOrderId(orderId));
+    return true;
+  }
+
   async startPayu(orderId: string, email = ''): Promise<PayuLaunch> {
     const path = this.payuPath(orderId);
     const owner = this.profile()!;
@@ -1260,6 +1357,7 @@ export class WebsiteStore {
           const url = checkedPayuCheckoutUrl(result.checkout_url);
           if (!url || !this.document.defaultView) return 'failed';
           this.payuRedirecting.set(orderId);
+          keepPayuTrip(orderId, owner.id);
           this.document.defaultView.location.assign(url);
           return 'redirected';
         }

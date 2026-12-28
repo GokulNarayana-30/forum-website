@@ -1057,6 +1057,306 @@ describe('Customer website booking boundaries', () => {
     });
   });
 
+  describe('The coupon offered on the way back from payment (quick 261228-gca)', () => {
+    const cartOffer = {
+      code: 'WELCOME100',
+      title: 'Welcome',
+      saving_paise: 1000,
+      to_pay_paise: 14000,
+      best: true,
+    };
+    const offer = {
+      code: 'WELCOME100',
+      saving_paise: 1000,
+      price_before_paise: 15000,
+      to_pay_paise: 14000,
+    };
+    const path = `/orders/${pendingOrder.id}/payu/coupon`;
+
+    describe('on the last step', () => {
+      it('is the one that the server calls the best, against the price on the page', async () => {
+        liveCheckout();
+        api.request.mockResolvedValueOnce([
+          { ...cartOffer, code: 'HEART15', to_pay_paise: null, best: false },
+          cartOffer,
+        ]);
+        expect(await store.cartCoupon()).toEqual(offer);
+        expect(api.request).toHaveBeenCalledExactlyOnceWith('/coupons');
+      });
+
+      it.each([
+        ['none works', [{ ...cartOffer, best: false }]],
+        ['there are none', []],
+        ['it saves nothing', [{ ...cartOffer, to_pay_paise: 15000 }]],
+        ['an amount is missing', [{ ...cartOffer, to_pay_paise: null }]],
+        ['the code is missing', [{ ...cartOffer, code: '' }]],
+        ['the answer is no list', { kind: 'other' }],
+      ])('there is no offer when %s', async (_what, answer) => {
+        liveCheckout();
+        api.request.mockResolvedValueOnce(answer);
+        expect(await store.cartCoupon()).toBeNull();
+      });
+
+      it('a failed look-up is quiet: no offer and no message', async () => {
+        liveCheckout();
+        api.request.mockRejectedValueOnce(new WebsiteError('network', 'Connection interrupted.'));
+        expect(await store.cartCoupon()).toBeNull();
+        expect(store.error()).toBe('');
+      });
+
+      it('is not looked up in the preview, signed out, without a price, or with a coupon already', async () => {
+        liveCheckout();
+        const quote = store.quote()!;
+        store.quote.set({ ...quote, applied_coupon: { code: 'OLD', saving_paise: 1 } });
+        expect(await store.cartCoupon()).toBeNull();
+        store.quote.set(null);
+        expect(await store.cartCoupon()).toBeNull();
+        store.quote.set(quote);
+        api.config.update((config) => ({ ...config, mode: 'preview' }));
+        expect(await store.cartCoupon()).toBeNull();
+        api.config.update((config) => ({ ...config, mode: 'live' }));
+        api.signedIn.set(false);
+        expect(await store.cartCoupon()).toBeNull();
+        expect(api.request).not.toHaveBeenCalled();
+      });
+
+      it('goes on the cart like a typed code: new price, and the consent is asked again', async () => {
+        liveCheckout();
+        const quote = {
+          ...store.quote()!,
+          quote_id: 'quote-b',
+          to_pay_paise: 14000,
+          applied_coupon: { code: 'WELCOME100', saving_paise: 1000 },
+        };
+        api.request.mockResolvedValueOnce({
+          kind: 'coupon_applied',
+          snapshot: {
+            cart: { id: 'cart-a', lines: store.lines() },
+            people: [],
+            quote: { kind: 'quote_ok', quote },
+          },
+        });
+        expect(await store.takeCoupon('WELCOME100')).toBe(true);
+        expect(api.request).toHaveBeenCalledExactlyOnceWith('/cart/coupon', 'PUT', {
+          code: 'WELCOME100',
+        });
+        expect(store.quote()).toEqual(quote);
+        expect(store.consent()).toBe(false);
+        expect(store.message()).toBe('Coupon applied.');
+      });
+
+      it('one that ended meanwhile changes nothing, and the window says so, not the page', async () => {
+        liveCheckout();
+        const quote = store.quote();
+        api.request.mockResolvedValueOnce({
+          kind: 'coupon_rejected',
+          reason: { kind: 'coupon_expired' },
+        });
+        expect(await store.takeCoupon('WELCOME100')).toBe(false);
+        expect(store.quote()).toBe(quote);
+        expect(store.consent()).toBe(true);
+        expect(store.error()).toBe('');
+      });
+
+      it('no answer is a failure to try again, also said by the window only', async () => {
+        liveCheckout();
+        api.request.mockRejectedValueOnce(new WebsiteError('network', 'Connection interrupted.'));
+        await expect(store.takeCoupon('WELCOME100')).rejects.toThrow(WebsiteError);
+        expect(store.error()).toBe('');
+        expect(store.busy()).toBe(false);
+      });
+
+      it('changes nothing while a booking is being checked', async () => {
+        liveCheckout();
+        store.attempt.set({ key: 'chk_a', owner: 'owner-a', body: null, startedAt: now });
+        await expect(store.takeCoupon('WELCOME100')).rejects.toThrow(WebsiteError);
+        expect(api.request).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('on an unpaid booking', () => {
+      it('reads the best coupon of the booking', async () => {
+        liveCheckout();
+        const answer = { order_id: pendingOrder.id, offer: { ...offer, title: 'Welcome' } };
+        api.request.mockResolvedValueOnce(answer);
+        expect(await store.bookingCoupon(pendingOrder.id)).toEqual(offer);
+        expect(api.request).toHaveBeenCalledExactlyOnceWith(path);
+      });
+
+      it.each([
+        ['none', async () => ({ order_id: pendingOrder.id, offer: null })],
+        ['an older server', () => Promise.reject(new WebsiteError('http_404'))],
+        ['no connection', () => Promise.reject(new WebsiteError('network'))],
+      ])('%s: no offer, and no message', async (_what, answer) => {
+        liveCheckout();
+        api.request.mockImplementationOnce(answer);
+        expect(await store.bookingCoupon(pendingOrder.id)).toBeNull();
+        expect(store.error()).toBe('');
+      });
+
+      it('an offer that arrives for another account is dropped', async () => {
+        liveCheckout();
+        api.request.mockImplementationOnce(async () => {
+          store.profile.set({ id: 'owner-b' });
+          return { offer };
+        });
+        expect(await store.bookingCoupon(pendingOrder.id)).toBeNull();
+      });
+
+      it.each([
+        [
+          { kind: 'coupon_added', coupon: offer },
+          { kind: 'added', coupon: offer },
+        ],
+        [
+          { kind: 'offer_changed', offer: { ...offer, code: 'HEART50' } },
+          { kind: 'changed', coupon: { ...offer, code: 'HEART50' } },
+        ],
+        [
+          { kind: 'offer_changed', offer: null },
+          { kind: 'changed', coupon: null },
+        ],
+        [{ kind: 'payment_not_due' }, { kind: 'changed', coupon: null }],
+        [{ kind: 'payu_unavailable' }, { kind: 'changed', coupon: null }],
+        [{ kind: 'payu_checkout_pending' }, { kind: 'checking' }],
+      ])('adding it, and the server says %j', async (answer, result) => {
+        liveCheckout();
+        api.request.mockResolvedValueOnce(answer);
+        expect(await store.addBookingCoupon(pendingOrder.id, offer)).toEqual(result);
+        // The price that the customer saw goes along: the server adds nothing at another price.
+        expect(api.request).toHaveBeenCalledExactlyOnceWith(path, 'POST', {
+          code: 'WELCOME100',
+          to_pay_paise: 14000,
+        });
+      });
+
+      it('an answer for another account is never "added"', async () => {
+        liveCheckout();
+        api.request.mockImplementationOnce(async () => {
+          store.profile.set({ id: 'owner-b' });
+          return { kind: 'coupon_added', coupon: offer };
+        });
+        await expect(store.addBookingCoupon(pendingOrder.id, offer)).rejects.toThrow(WebsiteError);
+      });
+
+      it.each([
+        { kind: 'coupon_added' },
+        { kind: 'coupon_added', coupon: { ...offer, to_pay_paise: 'x' } },
+        { kind: 'something_new' },
+        null,
+      ])('an answer that cannot be read is a failure, never "added": %j', async (answer) => {
+        liveCheckout();
+        api.request.mockResolvedValueOnce(answer);
+        await expect(store.addBookingCoupon(pendingOrder.id, offer)).rejects.toThrow(WebsiteError);
+      });
+    });
+
+    describe('coming back from PayU', () => {
+      const ready = {
+        kind: 'payu_checkout_ready',
+        checkout_url: 'https://apitest.payu.in/public/#/abc123',
+      };
+      const load = (type: string) =>
+        Object.assign(performance, { getEntriesByType: () => [{ type }] });
+      const loadAccount = async () => {
+        const answers: Record<string, unknown> = {
+          '/catalog/items': [],
+          '/catalog/categories': [],
+          '/me': { id: 'owner-a', name: 'Test', email: 'owner@example.test' },
+          '/me/family': [],
+          '/me/addresses': [],
+          '/cart/snapshot': { cart: { id: 'cart-a', lines: [] }, people: [] },
+        };
+        api.config.set({ ...api.config(), mode: 'live' });
+        api.request.mockImplementation(async (address: string) => answers[address] ?? null);
+        Object.assign(api, {
+          restoreSession: async () => {
+            api.signedIn.set(true);
+            return true;
+          },
+        });
+        await store.initialize();
+      };
+      const trip = (owner = 'owner-a', page = location.pathname) =>
+        sessionStorage.setItem(
+          'forum-web-payu',
+          JSON.stringify({ order: pendingOrder.id, owner, page }),
+        );
+      afterEach(() => Reflect.deleteProperty(performance, 'getEntriesByType'));
+
+      it('writes down the booking before it leaves for PayU, and only then', async () => {
+        liveCheckout();
+        api.request.mockResolvedValueOnce({ kind: 'payu_checkout_pending' });
+        await store.startPayu(pendingOrder.id);
+        expect(sessionStorage.getItem('forum-web-payu')).toBeNull();
+        api.request.mockResolvedValueOnce(ready);
+        expect(await store.startPayu(pendingOrder.id)).toBe('redirected');
+        expect(JSON.parse(sessionStorage.getItem('forum-web-payu')!)).toEqual({
+          order: pendingOrder.id,
+          owner: 'owner-a',
+          page: location.pathname,
+        });
+      });
+
+      it('a page that the browser kept knows its booking, once', async () => {
+        liveCheckout();
+        expect(store.backFromPayu()).toBe(false);
+        expect(store.payuClosed()).toBeNull();
+        api.request.mockResolvedValueOnce(ready);
+        await store.startPayu(pendingOrder.id);
+        expect(store.backFromPayu()).toBe(true);
+        expect(store.payuClosed()).toBe(pendingOrder.id);
+        expect(store.payuRedirecting()).toBeNull();
+        // A page load later on is no return from PayU any more.
+        expect(sessionStorage.getItem('forum-web-payu')).toBeNull();
+        expect(store.backFromPayu()).toBe(false);
+      });
+
+      it('a page that the browser loaded again finds the booking too', async () => {
+        trip();
+        load('back_forward');
+        await loadAccount();
+        expect(store.payuClosed()).toBe(pendingOrder.id);
+        expect(sessionStorage.getItem('forum-web-payu')).toBeNull();
+      });
+
+      it.each<[string, string, string, string?]>([
+        ['PayU sent the customer back', 'navigate', 'owner-a'],
+        ['the customer reloads the page', 'reload', 'owner-a'],
+        ['somebody else is signed in now', 'back_forward', 'owner-b'],
+        ['the customer went to another page', 'back_forward', 'owner-a', '/tests'],
+      ])('it is no Back when %s, and the trip is over', async (_what, type, owner, page) => {
+        trip(owner, page);
+        load(type);
+        await loadAccount();
+        expect(store.payuClosed()).toBeNull();
+        expect(sessionStorage.getItem('forum-web-payu')).toBeNull();
+      });
+
+      it('sign-out forgets the booking and where the window was shown', () => {
+        liveCheckout();
+        trip();
+        sessionStorage.setItem('forum-web-coupon-offered', JSON.stringify([pendingOrder.id]));
+        store.payuClosed.set(pendingOrder.id);
+        store.checkoutCouponOffered = true;
+        store.signOut();
+        expect(sessionStorage.length).toBe(0);
+        expect(store.payuClosed()).toBeNull();
+        expect(store.checkoutCouponOffered).toBe(false);
+      });
+
+      it('the next checkout may offer a coupon again', async () => {
+        liveCheckout();
+        store.checkoutCouponOffered = true;
+        api.request
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce({ kind: 'order_placed', order });
+        expect(await store.place()).toBe(true);
+        expect(store.checkoutCouponOffered).toBe(false);
+      });
+    });
+  });
+
   describe('Coupons, pincode alerts, address edits, and account deletions', () => {
     it('coupon("") handles raw Snapshot returned by DELETE /cart/coupon', async () => {
       liveCheckout();

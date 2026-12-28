@@ -75,7 +75,9 @@ describe('Booking status feedback', () => {
       ],
     });
     const fixture = await render({ ...order, status: 'received_by_lab' });
-    const steps = [...fixture.nativeElement.querySelectorAll('ol[aria-label="Booking updates"] strong')];
+    const steps = [
+      ...fixture.nativeElement.querySelectorAll('ol[aria-label="Booking updates"] strong'),
+    ];
     expect(steps.map((step: Element) => step.textContent)).toEqual([
       'Collected',
       'Handed over at the lab',
@@ -507,6 +509,7 @@ describe('My bookings status button', () => {
             busy: signal(false),
             preview: signal(false),
             profile: signal(null),
+            payuClosed: signal(null),
             orders: signal([order, { ...order, id: 'second-order', booking_ref: 'SAMPLE-002' }]),
           },
         },
@@ -555,6 +558,7 @@ describe('My bookings status button', () => {
             busy: signal(false),
             preview: signal(false),
             profile: signal(null),
+            payuClosed: signal(null),
             orders: signal([order]),
             loadOrders,
           },
@@ -592,6 +596,7 @@ describe('My bookings status button', () => {
             busy: signal(false),
             preview: signal(false),
             profile,
+            payuClosed: signal(null),
             orders: signal([]),
             ordersState: signal('loaded'),
           },

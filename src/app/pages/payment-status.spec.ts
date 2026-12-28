@@ -1,9 +1,9 @@
 import { PLATFORM_ID, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
-import { of } from 'rxjs';
-import { checkedPayuCheckoutUrl } from '../core/store';
-import { WebsiteStore } from '../core/store';
+import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
+import { BehaviorSubject, map } from 'rxjs';
+import { CouponOffer } from '../core/models';
+import { BookingCouponResult, checkedPayuCheckoutUrl, WebsiteStore } from '../core/store';
 import { PaymentStatus, appReturnLink } from './payment-status';
 import { By } from '@angular/platform-browser';
 import { EmailVerifyPanel } from './email-verify-panel';
@@ -22,9 +22,27 @@ describe('Website payment return', () => {
   let booking: ReturnType<typeof vi.fn>;
   let start: ReturnType<typeof vi.fn>;
   let switchPayu: ReturnType<typeof vi.fn>;
+  let coupon: ReturnType<typeof vi.fn>;
+  let addCoupon: ReturnType<typeof vi.fn>;
+  let backFromPayu: ReturnType<typeof vi.fn>;
   const signedIn = signal(true);
   const profile = signal<Record<string, unknown> | null>({ id: 'owner-one' });
-  function mount({ platform = 'browser', id = orderId, embedded = false, app = false } = {}) {
+  const payuClosed = signal<string | null>(null);
+  const address = new BehaviorSubject<Record<string, string>>({});
+  function mount({
+    platform = 'browser',
+    id = orderId,
+    embedded = false,
+    app = false,
+    cancelled = false,
+  } = {}) {
+    address.next({
+      order: id,
+      status: 'success',
+      txnid: 'ignore',
+      ...(app ? { app: '1' } : {}),
+      ...(cancelled ? { cancelled: '1' } : {}),
+    });
     TestBed.configureTestingModule({
       imports: [PaymentStatus],
       providers: [
@@ -32,16 +50,7 @@ describe('Website payment return', () => {
         { provide: PLATFORM_ID, useValue: platform },
         {
           provide: ActivatedRoute,
-          useValue: {
-            queryParamMap: of(
-              convertToParamMap({
-                order: id,
-                status: 'success',
-                txnid: 'ignore',
-                ...(app ? { app: '1' } : {}),
-              }),
-            ),
-          },
+          useValue: { queryParamMap: address.pipe(map(convertToParamMap)) },
         },
         {
           provide: WebsiteStore,
@@ -55,6 +64,10 @@ describe('Website payment return', () => {
             paymentBooking: booking,
             switchPayu,
             startPayu: start,
+            payuClosed,
+            bookingCoupon: coupon,
+            addBookingCoupon: addCoupon,
+            backFromPayu,
             busy: signal(false),
             verifyEmail: vi.fn(),
             resendEmailCode: vi.fn(),
@@ -156,8 +169,15 @@ describe('Website payment return', () => {
       lines: [{ test_name: 'Complete Haemogram', amount_paise: 45000 }],
     });
     switchPayu = vi.fn().mockResolvedValue('payu_checkout_pending');
+    coupon = vi.fn().mockResolvedValue(null);
+    addCoupon = vi.fn();
+    backFromPayu = vi.fn().mockReturnValue(false);
+    payuClosed.set(null);
   });
-  afterEach(() => TestBed.resetTestingModule());
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    sessionStorage.clear();
+  });
 
   describe('a payment started in the app (owner, 2026-11-22)', () => {
     it('hands back to the app instead of asking to sign in', () => {
@@ -518,6 +538,422 @@ describe('Website payment return', () => {
   it('makes no server read for SSR, even with a valid order locator', () => {
     mount({ platform: 'server' });
     expect(read).not.toHaveBeenCalled();
+  });
+
+  describe('the coupon offered on the way back from payment (owner, 2026-12-28)', () => {
+    const unpaid = { ...status, payment_state: 'retryable', can_retry: true, can_switch: true };
+    const offer: CouponOffer = {
+      code: 'WELCOME100',
+      saving_paise: 10000,
+      price_before_paise: 45000,
+      to_pay_paise: 35000,
+    };
+    const added: BookingCouponResult = { kind: 'added', coupon: offer };
+    type Page = ReturnType<typeof mount>;
+    let page: Page;
+    let went: string[];
+
+    beforeEach(() => {
+      read.mockResolvedValue(unpaid);
+      coupon.mockResolvedValue(offer);
+      addCoupon.mockResolvedValue(added);
+      start.mockResolvedValue('redirected');
+      went = [];
+    });
+    async function settle(): Promise<void> {
+      for (let i = 0; i < 4; i++) {
+        await new Promise((resolve) => setTimeout(resolve));
+        page.detectChanges();
+      }
+    }
+    async function open(options: Parameters<typeof mount>[0] = {}): Promise<void> {
+      page = mount(options);
+      vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockImplementation(async (url) => {
+        went.push(String(url));
+        return true;
+      });
+      await settle();
+    }
+    const clean = (element?: Element | null) =>
+      (element?.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const root = () => page.nativeElement as HTMLElement;
+    const dialog = () => root().querySelector('dialog');
+    const said = () => clean(dialog());
+    async function press(label: string, inside: ParentNode = root()): Promise<void> {
+      const button = [...inside.querySelectorAll('button')].find((item) => clean(item) === label);
+      if (!button) throw new Error(`No button "${label}"`);
+      button.click();
+      await settle();
+    }
+    const inWindow = (label: string) => press(label, dialog()!);
+    const amount = () => clean(root().querySelector('.pay-details'));
+
+    it('opens by itself for a customer who pressed Cancel at PayU', async () => {
+      await open({ cancelled: true });
+      expect(coupon).toHaveBeenCalledExactlyOnceWith(orderId);
+      expect(said()).toContain('Save ₹100 with WELCOME100');
+      expect(said()).toContain('Pay ₹350 instead of ₹450.');
+      expect([...dialog()!.querySelectorAll('button')].map(clean)).toEqual([
+        'Use coupon and pay',
+        'Not now',
+      ]);
+    });
+
+    it('opens by itself after Back from PayU, for that booking only', async () => {
+      payuClosed.set(orderId);
+      await open();
+      expect(dialog()).not.toBeNull();
+      expect(payuClosed()).toBeNull();
+      page.destroy();
+      TestBed.resetTestingModule();
+      sessionStorage.clear();
+      payuClosed.set(orderId.replace('abcd', '1234'));
+      await open();
+      expect(dialog()).toBeNull();
+      expect(payuClosed()).toBeNull();
+    });
+
+    it('opens by itself when the browser brings this page back from PayU', async () => {
+      await open();
+      expect(dialog()).toBeNull();
+      const show = (persisted: boolean) =>
+        window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }));
+      // Any other page that the browser kept, for example after a look at the terms: nothing to do.
+      show(true);
+      await settle();
+      expect(read).toHaveBeenCalledTimes(1);
+      backFromPayu.mockImplementation(() => {
+        payuClosed.set(orderId);
+        return true;
+      });
+      show(false);
+      await settle();
+      expect(backFromPayu).toHaveBeenCalledTimes(1);
+      show(true);
+      await settle();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(said()).toContain('Save ₹100 with WELCOME100');
+    });
+
+    it.each(['a payment that failed', 'a booking opened from My bookings'])(
+      'waits until the customer goes after %s',
+      async () => {
+        await open();
+        expect(coupon).toHaveBeenCalledTimes(1);
+        expect(dialog()).toBeNull();
+        await press('My bookings');
+        expect(said()).toContain('Save ₹100 with WELCOME100');
+        expect(went).toEqual([]);
+      },
+    );
+
+    it('a second press on My bookings while the window is open neither leaves nor asks again', async () => {
+      await open();
+      await press('My bookings');
+      await press('My bookings');
+      expect(root().querySelectorAll('dialog')).toHaveLength(1);
+      expect(went).toEqual([]);
+    });
+
+    it('Not now on the way out goes on to My bookings', async () => {
+      await open();
+      await press('My bookings');
+      await inWindow('Not now');
+      expect(dialog()).toBeNull();
+      expect(went).toEqual(['/bookings']);
+      expect(addCoupon).not.toHaveBeenCalled();
+    });
+
+    it('Not now after PayU stays on the page, and the way out is free from then on', async () => {
+      await open({ cancelled: true });
+      await inWindow('Not now');
+      expect(went).toEqual([]);
+      expect(clean(root())).toContain('Try payment again');
+      await press('My bookings');
+      expect(dialog()).toBeNull();
+      expect(went).toEqual(['/bookings']);
+    });
+
+    it('comes once for a booking, also when PayU loaded the website again', async () => {
+      await open({ cancelled: true });
+      await inWindow('Not now');
+      page.destroy();
+      TestBed.resetTestingModule();
+      coupon.mockClear();
+      await open({ cancelled: true });
+      expect(dialog()).toBeNull();
+      expect(coupon).not.toHaveBeenCalled();
+      await press('My bookings');
+      expect(went).toEqual(['/bookings']);
+    });
+
+    it('Use coupon and pay lowers the amount and opens PayU again', async () => {
+      await open({ cancelled: true });
+      expect(amount()).toContain('Amount₹450.00');
+      await inWindow('Use coupon and pay');
+      expect(addCoupon).toHaveBeenCalledExactlyOnceWith(orderId, offer);
+      expect(start).toHaveBeenCalledExactlyOnceWith(orderId, '');
+      expect(addCoupon.mock.invocationCallOrder[0]).toBeLessThan(start.mock.invocationCallOrder[0]);
+      expect(dialog()).toBeNull();
+      expect(amount()).toContain('Amount₹350.00');
+      expect(clean(root())).toContain('WELCOME100 added. You pay ₹350.');
+      expect(went).toEqual([]);
+    });
+
+    it('the coupon stays named when PayU does not open, and the payment can be tried again', async () => {
+      start.mockResolvedValue('failed');
+      await open();
+      await press('My bookings');
+      await inWindow('Use coupon and pay');
+      expect(clean(root())).toContain('We couldn’t reach PayU just now');
+      expect(clean(root())).toContain('WELCOME100 added. You pay ₹350.');
+      expect(went).toEqual([]);
+      await press('Try payment again');
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(addCoupon).toHaveBeenCalledTimes(1);
+    });
+
+    it('an email that was typed for PayU goes along', async () => {
+      start.mockResolvedValueOnce('email_required');
+      await open();
+      await press('Try payment again');
+      const field = root().querySelector<HTMLInputElement>('input[type=email]')!;
+      field.value = 'payer@example.test';
+      field.dispatchEvent(new Event('input'));
+      await press('My bookings');
+      await inWindow('Use coupon and pay');
+      expect(start).toHaveBeenLastCalledWith(orderId, 'payer@example.test');
+    });
+
+    it('a changed offer is shown first: nothing is paid at a price the customer has not seen', async () => {
+      const now = { ...offer, code: 'HEART50', saving_paise: 5000, to_pay_paise: 40000 };
+      addCoupon.mockResolvedValueOnce({ kind: 'changed', coupon: now });
+      await open({ cancelled: true });
+      await inWindow('Use coupon and pay');
+      expect(said()).toContain('Save ₹50 with HEART50');
+      expect(said()).toContain('The offer has changed. This is the offer now.');
+      expect(start).not.toHaveBeenCalled();
+      expect(amount()).toContain('Amount₹450.00');
+      addCoupon.mockResolvedValueOnce({ kind: 'added', coupon: now });
+      await inWindow('Use coupon and pay');
+      expect(addCoupon).toHaveBeenLastCalledWith(orderId, now);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(amount()).toContain('Amount₹400.00');
+    });
+
+    it('an offer that is gone says so and changes nothing', async () => {
+      addCoupon.mockResolvedValueOnce({ kind: 'changed', coupon: null });
+      await open();
+      await press('My bookings');
+      await inWindow('Use coupon and pay');
+      expect(said()).toContain('This offer is no longer available');
+      await inWindow('Close');
+      expect(dialog()).toBeNull();
+      expect(start).not.toHaveBeenCalled();
+      expect(went).toEqual([]);
+      expect(clean(root())).not.toContain('added');
+    });
+
+    it('waits while PayU still checks the last payment', async () => {
+      addCoupon.mockResolvedValueOnce({ kind: 'checking' });
+      await open({ cancelled: true });
+      await inWindow('Use coupon and pay');
+      expect(said()).toContain(
+        'PayU is still checking your last payment. Try again in a few minutes.',
+      );
+      expect(start).not.toHaveBeenCalled();
+      await inWindow('Use coupon and pay');
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    it('no connection: says so in the window, and the next try works', async () => {
+      addCoupon.mockRejectedValueOnce(new Error('network'));
+      await open({ cancelled: true });
+      await inWindow('Use coupon and pay');
+      expect(said()).toContain('Couldn’t apply this coupon. Try again.');
+      expect(start).not.toHaveBeenCalled();
+      await inWindow('Use coupon and pay');
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['paid', 'expired', 'checking'])(
+      'closes by itself when the booking is %s meanwhile',
+      async (payment_state) => {
+        vi.useFakeTimers();
+        try {
+          page = mount({ cancelled: true });
+          await vi.advanceTimersByTimeAsync(10);
+          page.detectChanges();
+          expect(dialog()).not.toBeNull();
+          read.mockResolvedValue({ ...status, payment_state });
+          await vi.advanceTimersByTimeAsync(3000);
+          page.detectChanges();
+          expect(dialog()).toBeNull();
+          expect(start).not.toHaveBeenCalled();
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it('keeps asking PayU about the booking after a try that changed nothing', async () => {
+      vi.useFakeTimers();
+      try {
+        addCoupon.mockResolvedValueOnce({ kind: 'checking' });
+        page = mount({ cancelled: true });
+        await vi.advanceTimersByTimeAsync(10);
+        page.detectChanges();
+        dialog()!.querySelector('button')!.click();
+        await vi.advanceTimersByTimeAsync(10);
+        page.detectChanges();
+        expect(said()).toContain('PayU is still checking your last payment.');
+        const asked = read.mock.calls.length;
+        read.mockResolvedValue(status);
+        await vi.advanceTimersByTimeAsync(3000);
+        page.detectChanges();
+        expect(read.mock.calls.length).toBe(asked + 1);
+        expect(dialog()).toBeNull();
+        expect(clean(root())).toContain('Payment confirmed');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('no answer about the last payment comes in between while the coupon is added', async () => {
+      vi.useFakeTimers();
+      try {
+        let answer!: (value: BookingCouponResult) => void;
+        addCoupon.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+        page = mount({ cancelled: true });
+        await vi.advanceTimersByTimeAsync(10);
+        page.detectChanges();
+        const asked = read.mock.calls.length;
+        // The server asks PayU now, and says "checking" to everybody else for that time.
+        read.mockResolvedValue({ ...status, payment_state: 'checking' });
+        dialog()!.querySelector('button')!.click();
+        await vi.advanceTimersByTimeAsync(20_000);
+        page.detectChanges();
+        expect(read.mock.calls.length).toBe(asked);
+        const behind = [...root().querySelectorAll<HTMLButtonElement>('.pay-actions .button')];
+        expect(behind.map(clean)).toEqual([
+          'Try payment again',
+          'Pay at collection',
+          'Check status',
+        ]);
+        expect(behind.every((button) => button.disabled)).toBe(true);
+        answer(added);
+        await vi.advanceTimersByTimeAsync(10);
+        expect(start).toHaveBeenCalledExactlyOnceWith(orderId, '');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a coupon that was added to the booking before never opens PayU for this one', async () => {
+      let answer!: (value: BookingCouponResult) => void;
+      addCoupon.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      await open({ cancelled: true });
+      await inWindow('Use coupon and pay');
+      address.next({ order: orderId.replace('abcd', '1234') });
+      await settle();
+      answer(added);
+      await settle();
+      expect(dialog()).toBeNull();
+      expect(start).not.toHaveBeenCalled();
+      expect(clean(root())).not.toContain('WELCOME100 added');
+      expect(went).toEqual([]);
+    });
+
+    it('first says what PayU is still checking; the window then waits for the way out', async () => {
+      vi.useFakeTimers();
+      try {
+        read.mockResolvedValueOnce({ ...status, payment_state: 'checking', can_switch: true });
+        page = mount({ cancelled: true });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(coupon).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(9000);
+        page.detectChanges();
+        expect(clean(root())).toContain('Payment not completed');
+        expect(dialog()).toBeNull();
+        // Asked once, however often the page looks at the payment.
+        expect(read.mock.calls.length).toBeGreaterThan(3);
+        expect(coupon).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('no window on the way out while PayU checks a payment', async () => {
+      await open();
+      read.mockResolvedValue({ ...status, payment_state: 'checking' });
+      await press('Check status');
+      await press('My bookings');
+      expect(dialog()).toBeNull();
+      expect(went).toEqual(['/bookings']);
+    });
+
+    it('without an offer nothing changes: no window, and My bookings opens at once', async () => {
+      coupon.mockResolvedValue(null);
+      await open({ cancelled: true });
+      expect(dialog()).toBeNull();
+      await press('My bookings');
+      expect(went).toEqual(['/bookings']);
+      expect(sessionStorage.length).toBe(0);
+    });
+
+    it('is not looked up for a booking that needs no payment', async () => {
+      read.mockResolvedValue(status);
+      await open({ cancelled: true });
+      expect(coupon).not.toHaveBeenCalled();
+      expect(dialog()).toBeNull();
+    });
+
+    it('never opens in a booking card', async () => {
+      payuClosed.set(orderId);
+      await open({ embedded: true, cancelled: true });
+      expect(coupon).not.toHaveBeenCalled();
+      expect(dialog()).toBeNull();
+      expect(payuClosed()).toBe(orderId);
+      window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+      expect(backFromPayu).not.toHaveBeenCalled();
+    });
+
+    it('an offer that arrives after the customer left opens nothing and does not count', async () => {
+      let answer!: (value: CouponOffer) => void;
+      coupon.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      await open({ cancelled: true });
+      page.destroy();
+      answer(offer);
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(sessionStorage.length).toBe(0);
+    });
+
+    it('an offer that arrives while the payment starts does not open over it', async () => {
+      let answer!: (value: CouponOffer) => void;
+      let started!: (value: string) => void;
+      coupon.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      start.mockReturnValue(new Promise((resolve) => (started = resolve)));
+      await open({ cancelled: true });
+      await press('Try payment again');
+      answer(offer);
+      await settle();
+      expect(dialog()).toBeNull();
+      // PayU did not open: the coupon is still there on the way out.
+      started('failed');
+      await settle();
+      await press('My bookings');
+      expect(said()).toContain('Save ₹100 with WELCOME100');
+    });
+
+    it('sign-out closes the window', async () => {
+      await open({ cancelled: true });
+      expect(dialog()).not.toBeNull();
+      signedIn.set(false);
+      profile.set(null);
+      await settle();
+      expect(dialog()).toBeNull();
+      expect(went).toEqual([]);
+    });
   });
 
   it('ignores an in-flight answer from a previous signed-in account', async () => {

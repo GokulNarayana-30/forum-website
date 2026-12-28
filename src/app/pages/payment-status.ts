@@ -9,22 +9,27 @@ import {
   input,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, Meta, SafeUrl } from '@angular/platform-browser';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
+  CouponOffer,
   instant,
   money,
   Order,
   paymentOrderId,
+  rupees,
   slotTimeRange,
   PaymentStatusView,
   PayuLaunch,
   refundProgressText,
 } from '../core/models';
+import { couponWasOffered, keepCouponOffered } from '../core/payu-tab';
 import { WebsiteStore } from '../core/store';
+import { CouponChoice, CouponOfferDialog, CouponUse } from './coupon-offer-dialog';
 import { EmailVerifyPanel } from './email-verify-panel';
 
 const MAX_CHECKS = 8;
@@ -48,7 +53,8 @@ export function appReturnLink(orderId: string | null, fallback = true): string {
 
 @Component({
   selector: 'forum-payment-status',
-  imports: [RouterLink, FormsModule, EmailVerifyPanel],
+  imports: [RouterLink, FormsModule, EmailVerifyPanel, CouponOfferDialog],
+  host: { '(window:pageshow)': 'onPageShow($event)' },
   template: `
     @if (forApp()) {
       <!-- A payment started in the app ends here (owner, 2026-11-22): hand back to the app, never ask to sign in. -->
@@ -116,6 +122,11 @@ export function appReturnLink(orderId: string | null, fallback = true): string {
           }
           @if (extraRefund()) {
             <p class="pay-note" data-testid="extra-refund">{{ extraRefund() }}</p>
+          }
+          @if (isWaiting() && added(); as coupon) {
+            <p class="pay-note" role="status">
+              {{ coupon.code }} added. You pay {{ rupees(coupon.to_pay_paise) }}.
+            </p>
           }
           @if (booking(); as order) {
             <dl class="pay-details">
@@ -215,10 +226,13 @@ export function appReturnLink(orderId: string | null, fallback = true): string {
                 {{ checkingNow() ? 'Checking…' : 'Check status' }}
               </button>
               @if (!embedded()) {
-                <a class="text-link" routerLink="/bookings">My bookings</a>
+                <button class="text-link" type="button" (click)="leave()">My bookings</button>
               }
             }
           </div>
+          @if (!embedded()) {
+            <forum-coupon-offer-dialog />
+          }
         }
       </section>
     }
@@ -379,6 +393,7 @@ export class PaymentStatus {
   /** Opened by PayU's return for a payment started in the app (`app=1`), never inside a booking card. */
   private readonly appReturn = signal(false);
   protected readonly forApp = computed(() => !this.orderId() && this.appReturn());
+  private readonly router = inject(Router);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly document = inject(DOCUMENT);
   /**
@@ -398,9 +413,22 @@ export class PaymentStatus {
   protected readonly acting = signal(false);
   protected readonly instant = instant;
   protected readonly money = money;
+  protected readonly rupees = rupees;
   /** Inside a booking card (an order id input) the page stays compact: no icon, no details block. */
   protected readonly embedded = computed(() => !!this.orderId());
   protected readonly booking = signal<Order | null>(null);
+  /** The coupon that was added on this page. */
+  protected readonly added = signal<CouponOffer | null>(null);
+  private readonly couponWindow = viewChild(CouponOfferDialog);
+  /** What the coupon window may offer. Asked for once, when the booking waits for its payment. */
+  private coupon: CouponOffer | null = null;
+  private couponRead = false;
+  /** PayU sent the customer here because they pressed Cancel on its page. */
+  private cancelled = false;
+  /** The customer came back from PayU without paying: the next answer decides whether the window opens by itself. */
+  private closedPayu = false;
+  /** Counts how often the browser brought this page back as it was: each time it reads the booking again. */
+  private readonly broughtBack = signal(0);
   /** A manual "Check status" in flight; the answer may well be unchanged, so say when it was checked. */
   protected readonly checkingNow = signal(false);
   protected readonly tone = computed(() => {
@@ -506,6 +534,7 @@ export class PaymentStatus {
     }
   });
   private generation = 0;
+  private destroyed = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
@@ -515,6 +544,7 @@ export class PaymentStatus {
       const ids = query.getAll('order');
       this.params.set(ids.length === 1 ? ids[0] : null);
       this.appReturn.set(query.get('app') === '1');
+      this.cancelled = query.get('cancelled') === '1';
     });
     // Try the app straight away; the button stays for a browser that wants a tap first.
     effect(() => {
@@ -522,8 +552,12 @@ export class PaymentStatus {
       const link = appReturnLink(paymentOrderId(this.params()), false);
       untracked(() => this.document.defaultView?.location.assign(link));
     });
-    inject(DestroyRef).onDestroy(() => this.stop());
+    inject(DestroyRef).onDestroy(() => {
+      this.stop();
+      this.destroyed = true;
+    });
     effect(() => {
+      this.broughtBack();
       const id = this.activeId();
       // Only a different account restarts the page: a saved profile for the same account (for
       // example the PayU email waiting for its code) must keep the page state (quick 261203-mv8).
@@ -539,7 +573,15 @@ export class PaymentStatus {
         this.rebook.set(false);
         this.acting.set(false);
         this.feedback.set(null);
+        this.added.set(null);
+        this.coupon = null;
+        this.couponRead = false;
+        this.couponWindow()?.end();
         if (!isPlatformBrowser(this.platform) || !ready || !owner || !id) return;
+        if (!this.embedded()) {
+          this.closedPayu = this.cancelled || this.store.payuClosed() === id;
+          this.store.payuClosed.set(null);
+        }
         const feedback = this.store.initialPayuFeedback();
         if (feedback?.orderId === id) this.showFeedback(feedback.kind);
         void this.read(id, owner, this.generation, 1);
@@ -561,11 +603,17 @@ export class PaymentStatus {
     );
   }
 
+  /** An answer that belongs to the booking on this page, whatever was started on it since. */
+  private sameBooking(id: string, owner: string): boolean {
+    return !this.destroyed && this.current(id, owner, this.generation);
+  }
+
   private async read(id: string, owner: string, generation: number, count: number): Promise<void> {
     try {
       const status = await this.store.paymentStatus(id);
       if (!this.current(id, owner, generation)) return;
       this.status.set(status);
+      if (!this.embedded()) void this.offerCoupon(id, owner, status);
       if (!this.embedded() && !this.booking()) {
         void this.store.paymentBooking(id).then(
           (order) => {
@@ -636,6 +684,98 @@ export class PaymentStatus {
       }).format(Date.now());
       this.message.set(`Checked at ${time} IST. No change yet.`);
     }
+  }
+
+  /** The browser brought back this page as it was when PayU's page opened. In a booking card the page around it answers. */
+  protected onPageShow(event: PageTransitionEvent): void {
+    if (event.persisted && !this.embedded() && this.store.backFromPayu())
+      this.broughtBack.update((times) => times + 1);
+  }
+
+  /**
+   * Every answer of the server: reads the coupon that saves the most once, for a booking that waits for its
+   * payment, and closes the window when it no longer does. The window opens by itself only for a customer
+   * who came back from PayU without paying. After a payment that failed, the page first says what happened
+   * to the money; the coupon then comes on the way out (owner, 2026-12-28).
+   */
+  private async offerCoupon(id: string, owner: string, status: PaymentStatusView): Promise<void> {
+    const byItself = this.closedPayu;
+    this.closedPayu = false;
+    if (!status.can_retry) this.couponWindow()?.end();
+    else if (!this.couponRead && !couponWasOffered(id)) {
+      this.couponRead = true;
+      const coupon = await this.store.bookingCoupon(id);
+      if (!this.sameBooking(id, owner)) return;
+      this.coupon = coupon;
+      if (byItself) await this.askCoupon();
+    }
+  }
+
+  /** The coupon window, once for each booking. Null when there is nothing to offer now. */
+  private async askCoupon(): Promise<CouponChoice | null> {
+    const id = this.activeId(),
+      owner = this.store.profile()?.id,
+      window = this.couponWindow(),
+      { coupon } = this;
+    if (
+      !id ||
+      !owner ||
+      !coupon ||
+      !window ||
+      this.acting() ||
+      !this.status()?.can_retry ||
+      couponWasOffered(id)
+    )
+      return null;
+    keepCouponOffered(id);
+    const choice = await window.ask({
+      offer: coupon,
+      useLabel: 'Use coupon and pay',
+      declineLabel: 'Not now',
+      use: (offer) => this.useCoupon(id, owner, offer),
+    });
+    if (choice === 'used') void this.retry();
+    return choice;
+  }
+
+  private async useCoupon(id: string, owner: string, offer: CouponOffer): Promise<CouponUse> {
+    // No other answer may come in between: the payment that starts next needs the status as it is.
+    this.stop();
+    const generation = this.generation;
+    this.acting.set(true);
+    try {
+      const result = await this.store.addBookingCoupon(id, offer);
+      // The page shows another booking by now: neither its price nor its payment is touched.
+      if (!this.sameBooking(id, owner)) return { offer: null };
+      if (result.kind === 'checking')
+        return {
+          offer,
+          notice: 'PayU is still checking your last payment. Try again in a few minutes.',
+        };
+      const { coupon } = result;
+      if (result.kind === 'changed')
+        return {
+          offer: coupon,
+          notice: coupon ? 'The offer has changed. This is the offer now.' : '',
+        };
+      this.added.set(coupon);
+      this.booking.update(
+        (order) => order && { ...order, total_paise: result.coupon.to_pay_paise },
+      );
+      return 'used';
+    } finally {
+      if (this.current(id, owner, generation)) {
+        this.acting.set(false);
+        this.timer = setTimeout(() => void this.read(id, owner, generation, 1), POLL_MS);
+      }
+    }
+  }
+
+  /** "My bookings" on an unpaid booking: the coupon comes up before the customer goes, if it did not yet. */
+  protected async leave(): Promise<void> {
+    if (this.couponWindow()?.asking()) return;
+    const choice = await this.askCoupon();
+    if (choice === null || choice === 'declined') await this.router.navigateByUrl('/bookings');
   }
 
   /** Change address on the code panel: back to the email field. */
