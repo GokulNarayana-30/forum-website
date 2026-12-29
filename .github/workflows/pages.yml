@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Search engines read the stored test pages, which hold the prices of the moment they were built.
+  # A build every night brings them up to date with the catalogue. When the server does not answer,
+  # the build stops and the site stays as it is. GitHub turns this timer off after 60 days without
+  # a commit in the publish repository; enable the workflow there again.
+  schedule:
+    - cron: '17 2 * * *'
+      timezone: 'Asia/Kolkata'
 
 permissions:
   contents: read
