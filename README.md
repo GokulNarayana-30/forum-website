@@ -39,7 +39,9 @@ The API allows 120 requests a minute per address. Prerendering keeps the item li
 - generates `sitemap.xml` from the prerendered pages that may be indexed (there is no hand-written sitemap any more), and checks that `robots.txt` points to it;
 - copies the client shell to `404.html`, which answers any other address with HTTP 404.
 
-A test added in the admin gets its page and sitemap entry at the **next publish**. Until then its direct link shows the client shell with HTTP 404 (the page itself still opens in the browser). Prices and names on the prerendered pages are those of the last publish; the browser reads the live catalogue again when the page opens, and the server prices the cart.
+The workflow also builds the site again **every night at 2:17 IST** (owner, 2026-12-29), so the prerendered pages and the sitemap follow the catalogue without a publish. GitHub may start it later when it is busy. It turns the timer off after 60 days without a commit in the publish repository: enable the workflow there again. To build at once, without a commit: `gh workflow run pages.yml -R GokulNarayana-30/forum-website`.
+
+A test added in the admin gets its page and sitemap entry at the **next build**. Until then its direct link shows the client shell with HTTP 404 (the page itself still opens in the browser). Prices and names on the prerendered pages are those of the last build; the browser reads the live catalogue again when the page opens, and the server prices the cart.
 
 ## Customer journey
 

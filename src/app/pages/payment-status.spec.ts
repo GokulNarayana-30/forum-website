@@ -20,6 +20,7 @@ const status = {
 describe('Website payment return', () => {
   let read: ReturnType<typeof vi.fn>;
   let booking: ReturnType<typeof vi.fn>;
+  let refund: ReturnType<typeof vi.fn>;
   let start: ReturnType<typeof vi.fn>;
   let switchPayu: ReturnType<typeof vi.fn>;
   let coupon: ReturnType<typeof vi.fn>;
@@ -62,6 +63,7 @@ describe('Website payment return', () => {
             initialPayuFeedback: signal(null),
             paymentStatus: read,
             paymentBooking: booking,
+            paymentRefund: refund,
             switchPayu,
             startPayu: start,
             payuClosed,
@@ -159,6 +161,7 @@ describe('Website payment return', () => {
     signedIn.set(true);
     profile.set({ id: 'owner-one' });
     read = vi.fn().mockResolvedValue(status);
+    refund = vi.fn().mockResolvedValue(null);
     start = vi.fn().mockResolvedValue('failed');
     booking = vi.fn().mockResolvedValue({
       booking_ref: 'FL-2026-000022',
@@ -538,6 +541,190 @@ describe('Website payment return', () => {
   it('makes no server read for SSR, even with a valid order locator', () => {
     mount({ platform: 'server' });
     expect(read).not.toHaveBeenCalled();
+  });
+
+  // One test was booked twice: the first booking came back with its late payment after the page had said "Book again".
+  describe('Book again when the time ran out (owner, 2026-12-30)', () => {
+    const expired = { ...status, payment_state: 'expired' };
+    let page: ReturnType<typeof mount>;
+    let went: string[];
+    const root = () => page.nativeElement as HTMLElement;
+    const bookAgain = () =>
+      [...root().querySelectorAll('button')].find(
+        (button) => button.textContent?.trim() === 'Book again',
+      );
+    async function settle(): Promise<void> {
+      for (let i = 0; i < 4; i++) {
+        await new Promise((resolve) => setTimeout(resolve));
+        page.detectChanges();
+      }
+    }
+    beforeEach(async () => {
+      went = [];
+      read.mockResolvedValue(expired);
+      page = mount();
+      vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockImplementation(async (url) => {
+        went.push(String(url));
+        return true;
+      });
+      await settle();
+    });
+
+    it('asks once more, and opens the tests when nothing was paid', async () => {
+      bookAgain()!.click();
+      page.detectChanges();
+      expect(bookAgain()!.disabled).toBe(true);
+      await settle();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(went).toEqual(['/tests']);
+    });
+
+    it.each([
+      ['paid', 'Your home collection is booked and paid'],
+      ['checking', 'We’re confirming your payment with PayU'],
+    ])('stays and shows the payment that arrived since: %s', async (state, text) => {
+      read.mockResolvedValue({ ...status, payment_state: state });
+      bookAgain()!.click();
+      await settle();
+      expect(went).toEqual([]);
+      expect(root().textContent).toContain(text);
+      expect(root().textContent).not.toContain('Book again');
+    });
+
+    it('opens the tests without an answer too', async () => {
+      read.mockRejectedValue(new Error('offline'));
+      bookAgain()!.click();
+      await settle();
+      expect(went).toEqual(['/tests']);
+    });
+
+    // The late payment also goes back because the customer has booked again: do not tell them to do it once more.
+    it('asks whether the customer has booked again when the money goes back, and lets them go on', async () => {
+      read.mockResolvedValue({ ...status, payment_state: 'refund_in_progress' });
+      refund.mockResolvedValue({
+        status: 'cancelled',
+        payment_status: 'payment_pending',
+        refund: { amount_paise: 99800, state: 'pending' },
+      });
+      [...root().querySelectorAll('button')]
+        .find((button) => button.textContent?.trim() === 'Check status')!
+        .click();
+      await settle();
+      expect(root().querySelector('.pay-note')!.textContent!.trim()).toBe(
+        'Refund of ₹998.00 started. It usually reaches your account in 5–7 working days. Not booked again yet? Choose a new collection slot.',
+      );
+      bookAgain()!.click();
+      await settle();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(went).toEqual(['/tests']);
+    });
+
+    it('goes nowhere when the customer has left the page meanwhile', async () => {
+      let answer!: (value: unknown) => void;
+      read.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      bookAgain()!.click();
+      page.destroy();
+      answer(expired);
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(went).toEqual([]);
+    });
+  });
+
+  // The page told customers of a cancelled booking that it was confirmed: they would have waited for a visit.
+  describe('a booking that was cancelled (audit B1, 2026-12-30)', () => {
+    const NOBODY = 'This booking was cancelled, so nobody will come to collect a sample.';
+    const order = (change: object) => ({
+      booking_ref: 'FL-2026-000022',
+      total_paise: 99800,
+      patients: [],
+      status: 'cancelled',
+      payment_status: 'due_at_collection',
+      ...change,
+    });
+    async function settle(page: ReturnType<typeof mount>): Promise<string> {
+      for (let i = 0; i < 4; i++) {
+        await new Promise((resolve) => setTimeout(resolve));
+        page.detectChanges();
+      }
+      return (page.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
+    }
+    const heading = (page: ReturnType<typeof mount>) =>
+      (page.nativeElement as HTMLElement).querySelector('h2')!.textContent!.trim();
+
+    it('says so, never that the time to pay ran out, and offers a new booking', async () => {
+      read.mockResolvedValue({ ...status, payment_state: 'expired' });
+      booking.mockResolvedValue(order({}));
+      const page = mount();
+      const text = await settle(page);
+      expect(heading(page)).toBe('Booking cancelled');
+      expect(text).toContain(NOBODY);
+      expect(text).toContain('If any amount was deducted, it will be refunded automatically.');
+      expect(text).toContain('Book again');
+      expect(text).not.toContain('completed in time');
+    });
+
+    it('keeps the other words for a booking that was not paid in time, and when the booking cannot be read', async () => {
+      read.mockResolvedValue({ ...status, payment_state: 'expired' });
+      booking.mockResolvedValueOnce(order({ payment_status: 'payment_pending' }));
+      const page = mount();
+      expect(await settle(page)).toContain('The payment wasn’t completed in time');
+      expect(heading(page)).toBe('The payment hold expired');
+      TestBed.resetTestingModule();
+      booking.mockRejectedValue(new Error('offline'));
+      const offline = mount();
+      expect(await settle(offline)).toContain('Book again');
+      expect(heading(offline)).toBe('The payment hold expired');
+    });
+
+    it('waits for the booking before it says anything', async () => {
+      read.mockResolvedValue({ ...status, payment_state: 'expired' });
+      let answer!: (value: unknown) => void;
+      booking.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      const page = mount();
+      await settle(page);
+      expect(heading(page)).toBe('Processing your payment…');
+      answer(order({}));
+      await settle(page);
+      expect(heading(page)).toBe('Booking cancelled');
+    });
+
+    it('notices a booking that was cancelled in another tab', async () => {
+      read.mockResolvedValue({ ...status, payment_state: 'retryable', can_retry: true });
+      booking.mockResolvedValue(
+        order({ status: 'payment_pending', payment_status: 'payment_pending' }),
+      );
+      const page = mount();
+      await settle(page);
+      expect(heading(page)).toBe('Payment not completed');
+      read.mockResolvedValue({ ...status, payment_state: 'expired' });
+      booking.mockResolvedValue(order({}));
+      [...(page.nativeElement as HTMLElement).querySelectorAll('button')]
+        .find((button) => button.textContent?.trim() === 'Check status')!
+        .click();
+      expect(await settle(page)).toContain(NOBODY);
+    });
+
+    it.each([
+      ['pay_at_collection', {}, 'Your booking is confirmed'],
+      [
+        'paid',
+        { payment_status: 'paid', refund: { amount_paise: 99800, state: 'pending' } },
+        'Your home collection is booked and paid',
+      ],
+    ])(
+      'cancelled between the two answers, the first one %s: is not confirmed',
+      async (payment_state, change, confirmed) => {
+        read.mockResolvedValue({ ...status, payment_state });
+        booking.mockResolvedValue(order(change));
+        const page = mount();
+        const text = await settle(page);
+        expect(heading(page)).toBe('Booking cancelled');
+        expect(text).toContain(NOBODY);
+        expect(text).not.toContain(confirmed);
+        expect((page.nativeElement as HTMLElement).querySelector('.pay-icon.success')).toBeNull();
+        expect(text.includes('Refund of ₹998.00 started.')).toBe(payment_state === 'paid');
+      },
+    );
   });
 
   describe('the coupon offered on the way back from payment (owner, 2026-12-28)', () => {

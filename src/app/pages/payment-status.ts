@@ -207,7 +207,9 @@ export function appReturnLink(orderId: string | null, fallback = true): string {
               </button>
             }
             @if (rebook()) {
-              <a class="button" routerLink="/tests">Book again</a>
+              <button class="button" type="button" [disabled]="checkingNow()" (click)="bookAgain()">
+                Book again
+              </button>
             }
             @if (
               status()?.payment_state === 'paid' || status()?.payment_state === 'pay_at_collection'
@@ -431,13 +433,30 @@ export class PaymentStatus {
   private readonly broughtBack = signal(0);
   /** A manual "Check status" in flight; the answer may well be unchanged, so say when it was checked. */
   protected readonly checkingNow = signal(false);
+  /** Cancelled by the customer or by us. A booking that was not paid in time keeps its payment pending. */
+  private readonly wasCancelled = computed(() => {
+    const order = this.booking();
+    return (
+      !!order &&
+      ['cancelled', 'refunded'].includes(order.status) &&
+      order.payment_status !== 'payment_pending'
+    );
+  });
+  /** What the page says: the server's answer, but a cancelled booking is never confirmed, nor out of time (audit B1). */
+  private readonly shown = computed(() => {
+    const state = this.status()?.payment_state;
+    return this.wasCancelled() && ['paid', 'pay_at_collection', 'expired'].includes(state ?? '')
+      ? 'cancelled'
+      : state;
+  });
   protected readonly tone = computed(() => {
-    switch (this.status()?.payment_state) {
+    switch (this.shown()) {
       case 'paid':
       case 'pay_at_collection':
         return 'success';
       case 'retryable':
       case 'expired':
+      case 'cancelled':
         return 'warning';
       case 'awaiting_payment':
       case 'refund_in_progress':
@@ -451,19 +470,21 @@ export class PaymentStatus {
     const status = this.status();
     // A failed start has its own, more accurate note: do not repeat "didn't go through" above it.
     if (this.feedback() === 'failed') return '';
-    switch (status?.payment_state) {
+    switch (this.shown()) {
       case 'paid':
         return 'Thank you. Your home collection is booked and paid. We’ll keep you updated as your collection time approaches.';
       case 'pay_at_collection':
         return 'Your booking is confirmed. Pay by cash or UPI when we collect your sample.';
       case 'awaiting_payment':
-        return status.expires_at
+        return status?.expires_at
           ? `Your slot is held until ${instant(status.expires_at)}. Complete the payment to confirm your booking.`
           : 'Complete the payment to confirm your booking.';
       case 'retryable':
-        return `Your payment didn’t go through. Try again${status.expires_at ? ` before ${instant(status.expires_at)}` : ''}, or pay at collection instead. If any amount was deducted, it will be refunded automatically.`;
+        return `Your payment didn’t go through. Try again${status?.expires_at ? ` before ${instant(status.expires_at)}` : ''}, or pay at collection instead. If any amount was deducted, it will be refunded automatically.`;
       case 'expired':
         return 'The payment wasn’t completed in time, so the slot was released. If any amount was deducted, it will be refunded automatically.';
+      case 'cancelled':
+        return 'This booking was cancelled, so nobody will come to collect a sample. If any amount was deducted, it will be refunded automatically.';
       case 'refund_in_progress':
       case 'refunded':
         return '';
@@ -514,7 +535,7 @@ export class PaymentStatus {
     );
   });
   protected readonly heading = computed(() => {
-    switch (this.status()?.payment_state) {
+    switch (this.shown()) {
       case 'awaiting_payment':
         return 'Complete your payment';
       case 'retryable':
@@ -525,6 +546,8 @@ export class PaymentStatus {
         return 'Pay at collection';
       case 'expired':
         return 'The payment hold expired';
+      case 'cancelled':
+        return 'Booking cancelled';
       case 'refund_in_progress':
         return 'Refund in progress';
       case 'refunded':
@@ -611,8 +634,14 @@ export class PaymentStatus {
   private async read(id: string, owner: string, generation: number, count: number): Promise<void> {
     try {
       const status = await this.store.paymentStatus(id);
+      const expired = status.payment_state === 'expired';
+      // A booking that was cancelled gets the same answer: only the booking tells which of the two it is.
+      const order =
+        expired && !this.embedded() ? await this.store.paymentBooking(id).catch(() => null) : null;
       if (!this.current(id, owner, generation)) return;
+      if (order) this.booking.set(order);
       this.status.set(status);
+      this.rebook.set(expired);
       if (!this.embedded()) void this.offerCoupon(id, owner, status);
       if (!this.embedded() && !this.booking()) {
         void this.store.paymentBooking(id).then(
@@ -624,8 +653,6 @@ export class PaymentStatus {
       }
       if (!this.isWaiting()) {
         this.feedback.set(null);
-        const expired = status.payment_state === 'expired';
-        this.rebook.set(expired);
         this.message.set(expired ? 'Book again to select a new collection slot.' : '');
         if (status.payment_state === 'refund_in_progress' || status.payment_state === 'refunded') {
           const order = await this.store.paymentRefund(id).catch(() => null);
@@ -637,7 +664,8 @@ export class PaymentStatus {
               ? refundProgressText(order.refund)
               : '';
           this.message.set(
-            [text, rebook ? 'Book again to select a new collection slot.' : '']
+            // This payment also goes back when the customer has booked again by now.
+            [text, rebook ? 'Not booked again yet? Choose a new collection slot.' : '']
               .filter(Boolean)
               .join(' '),
           );
@@ -684,6 +712,17 @@ export class PaymentStatus {
       }).format(Date.now());
       this.message.set(`Checked at ${time} IST. No change yet.`);
     }
+  }
+
+  /**
+   * The payment can have arrived since the page said that the time was over: then the page shows that, and nothing is booked
+   * twice. Without an answer the customer goes on. A payment that arrives after the new booking goes back.
+   */
+  protected async bookAgain(): Promise<void> {
+    const id = this.activeId();
+    if (this.status()?.payment_state === 'expired') await this.refresh();
+    if (this.destroyed || id !== this.activeId() || !this.rebook()) return;
+    await this.router.navigateByUrl('/tests');
   }
 
   /** The browser brought back this page as it was when PayU's page opened. In a booking card the page around it answers. */
